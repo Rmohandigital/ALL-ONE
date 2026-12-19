@@ -9,7 +9,6 @@ import {
   Menu,
   Moon,
   PlayCircle,
-  Search,
   Settings,
   Star,
   Sun,
@@ -18,8 +17,9 @@ import {
   X,
 } from 'lucide-react';
 import { BrandLogo } from './BrandLogo';
+import { SubjectSearchBar } from './SubjectSearchBar';
 import { useTheme } from './ThemeProvider';
-import type { NavSection, ProgrammeId, UserProfile } from '../types/academic';
+import type { Branch, NavSection, ProgrammeId, Subject, UserProfile } from '../types/academic';
 
 export interface AppNotification {
   id: string;
@@ -34,9 +34,12 @@ interface DashboardLayoutProps {
   activeSection: NavSection;
   activeProgramme: ProgrammeId;
   searchQuery: string;
+  allSubjects: Subject[];
+  allBranches: Branch[];
   notifications: AppNotification[];
   onNavigate: (section: NavSection) => void;
   onSearchChange: (q: string) => void;
+  onOpenSubject: (subject: Subject) => void;
   onLogout: () => void;
   onReplayIntro?: () => void;
   children: ReactNode;
@@ -47,9 +50,12 @@ export function DashboardLayout({
   activeSection,
   activeProgramme,
   searchQuery,
+  allSubjects,
+  allBranches,
   notifications,
   onNavigate,
   onSearchChange,
+  onOpenSubject,
   onLogout,
   onReplayIntro,
   children,
@@ -197,27 +203,19 @@ export function DashboardLayout({
             <BrandLogo size="sm" />
           </div>
 
-          {/* Search Bar */}
-          <div className="flex-1 max-w-md hidden sm:block">
-            <label htmlFor="global-search" className="sr-only">
-              Search subjects and topics
-            </label>
-            <div className="relative">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                id="global-search"
-                type="search"
-                value={searchQuery}
-                onChange={(e) => {
-                  onSearchChange(e.target.value);
-                  if (activeSection === 'dashboard' && e.target.value.trim().length > 0) {
-                    onNavigate('subjects');
-                  }
-                }}
-                placeholder="Search subjects, codes, or topics..."
-                className="w-full pl-9 pr-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:bg-white dark:focus:bg-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
-              />
-            </div>
+          {/* Instant Autocomplete Subject Search Bar */}
+          <div className="flex-1 max-w-lg hidden sm:block">
+            <SubjectSearchBar
+              id="global-search"
+              subjects={allSubjects}
+              branches={allBranches}
+              activeProgramme={activeProgramme}
+              value={searchQuery}
+              onChange={onSearchChange}
+              onSelectSubject={onOpenSubject}
+              enableSlashShortcut
+              placeholder="Search subjects (e.g., Data Structures, OS, DBMS, M1)..."
+            />
           </div>
 
           <div className="flex-1 sm:hidden" />
@@ -390,27 +388,18 @@ export function DashboardLayout({
           </div>
         </header>
 
-        {/* Mobile Search Bar */}
+        {/* Mobile Instant Subject Search Bar */}
         <div className="sm:hidden px-4 py-2.5 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800">
-          <label htmlFor="mobile-search" className="sr-only">
-            Search subjects and topics
-          </label>
-          <div className="relative">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              id="mobile-search"
-              type="search"
-              value={searchQuery}
-              onChange={(e) => {
-                onSearchChange(e.target.value);
-                if (activeSection === 'dashboard' && e.target.value.trim().length > 0) {
-                  onNavigate('subjects');
-                }
-              }}
-              placeholder="Search subjects, codes, or topics..."
-              className="w-full pl-9 pr-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none"
-            />
-          </div>
+          <SubjectSearchBar
+            id="mobile-search"
+            subjects={allSubjects}
+            branches={allBranches}
+            activeProgramme={activeProgramme}
+            value={searchQuery}
+            onChange={onSearchChange}
+            onSelectSubject={onOpenSubject}
+            placeholder="Search subjects (e.g., OS, DBMS, M1)..."
+          />
         </div>
 
         {/* Main Content */}

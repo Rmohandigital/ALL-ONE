@@ -9,6 +9,7 @@ import { getAuth, type DecodedIdToken } from 'firebase-admin/auth';
 import firebaseConfig from './firebase-applet-config.json' with { type: 'json' };
 import {
   getAIProviderStatus,
+  probeLiveProviders,
   runStudyContentGeneration,
   runSyllabusExtraction,
   runTopicAnswerGeneration,
@@ -104,13 +105,16 @@ function validatePdfMagicBytes(buffer: Buffer): boolean {
 }
 
 // Health & AI Provider Status (never reveals secret values)
-app.get('/api/health', (_req: Request, res: Response) => {
+app.get('/api/health', async (req: Request, res: Response) => {
   const aiStatus = getAIProviderStatus();
+  const includeProbe = req.query.probe === '1' || req.query.probe === 'true';
+  const liveProbe = includeProbe ? await probeLiveProviders().catch(() => undefined) : undefined;
   res.json({
     ok: true,
     service: 'ALL ONE Backend API',
     firebaseProjectId: firebaseConfig.projectId,
     aiProviders: aiStatus,
+    ...(liveProbe ? { liveProbe } : {}),
     timestamp: new Date().toISOString(),
   });
 });

@@ -71,7 +71,7 @@ export function OwnerOverviewView({
     { label: 'Pre-loaded Topics', value: catalogStats.totalTopics, icon: Database },
     {
       label: 'AI Providers Ready',
-      value: [aiStatus?.gemini, aiStatus?.groq, aiStatus?.sambanova].filter(Boolean).length,
+      value: [aiStatus?.groq, aiStatus?.sambanova].filter(Boolean).length,
       icon: Cpu,
     },
   ];
@@ -166,13 +166,13 @@ export function OwnerOverviewView({
             </span>
           </div>
           <p className="text-sm text-slate-600 dark:text-slate-400">
-            Students receive instant AI explanations, Q&A, and unit study guides on every pre-loaded topic automatically — no manual content authoring required.
+            Students receive instant AI explanations, verified math solutions, and unit study guides automatically via Groq (primary) with SambaNova backup.
           </p>
           <div className="grid grid-cols-3 gap-2.5 pt-2">
             {[
-              { name: 'Gemini', active: Boolean(aiStatus?.gemini), role: 'Primary' },
-              { name: 'Groq', active: Boolean(aiStatus?.groq), role: 'Backup' },
-              { name: 'SambaNova', active: Boolean(aiStatus?.sambanova), role: 'Fallback' },
+              { name: 'Groq', statusText: aiStatus?.groq ? 'Ready' : 'Offline', role: 'Primary' },
+              { name: 'SambaNova', statusText: aiStatus?.sambanova ? 'Ready' : 'Offline', role: 'Backup' },
+              { name: 'Gemini', statusText: 'Disabled', role: 'Off' },
             ].map((p) => (
               <div
                 key={p.name}
@@ -180,7 +180,7 @@ export function OwnerOverviewView({
               >
                 <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">{p.name}</p>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                  {p.role} · {p.active ? 'Ready' : 'Offline'}
+                  {p.role} · {p.statusText}
                 </p>
               </div>
             ))}

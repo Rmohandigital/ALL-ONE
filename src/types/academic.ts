@@ -370,5 +370,11 @@ export interface AIProviderStatus {
   groq: boolean;
   sambanova: boolean;
   primaryProvider: AIProviderId;
+  backupProvider?: AIProviderId;
+  disabledProviders?: string[];
+  models?: {
+    groq: string;
+    sambanova: string;
+  };
   statusMessage: string;
 }

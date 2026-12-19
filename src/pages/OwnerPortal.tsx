@@ -678,19 +678,19 @@ export function OwnerPortal({ onGoToStudentPortal }: OwnerPortalProps) {
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                   {[
                     {
-                      name: 'Gemini (Primary)',
-                      ready: Boolean(aiStatus?.gemini),
-                      detail: 'Fastest mode enabled with minimal thinking for instant student topic answers and unit study guides.',
+                      name: 'Groq (Primary)',
+                      statusText: aiStatus?.groq ? 'Ready' : 'Offline',
+                      detail: `Primary high-speed AI provider (${aiStatus?.models?.groq || 'llama-3.3-70b-versatile'}) used first for all syllabus extraction, topic answers, maths problems, and study guides.`,
                     },
                     {
-                      name: 'Groq (Backup)',
-                      ready: Boolean(aiStatus?.groq),
-                      detail: 'Automatic failover provider when primary capacity is busy or times out.',
+                      name: 'SambaNova (Backup)',
+                      statusText: aiStatus?.sambanova ? 'Ready' : 'Offline',
+                      detail: `Automatic failover provider (${aiStatus?.models?.sambanova || 'Meta-Llama-3.3-70B-Instruct'}) called only if Groq encounters an error, rate limit, timeout, or invalid response.`,
                     },
                     {
-                      name: 'SambaNova (Fallback)',
-                      ready: Boolean(aiStatus?.sambanova),
-                      detail: 'Secondary backup provider ensuring uninterrupted student Q&A.',
+                      name: 'Gemini (Disabled)',
+                      statusText: 'Disabled',
+                      detail: 'Completely disabled by configuration. The backend never calls Gemini API or requests Gemini billing.',
                     },
                   ].map((provider) => (
                     <section
@@ -702,7 +702,7 @@ export function OwnerPortal({ onGoToStudentPortal }: OwnerPortalProps) {
                           {provider.name}
                         </h2>
                         <span className="text-xs font-semibold text-blue-600 dark:text-blue-400">
-                          {provider.ready ? 'Ready' : 'Offline'}
+                          {provider.statusText}
                         </span>
                       </div>
                       <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">

@@ -29,6 +29,8 @@ export async function fetchAIProviderStatus(): Promise<AIProviderStatus> {
         groq: false,
         sambanova: false,
         primaryProvider: 'none',
+        backupProvider: 'none',
+        disabledProviders: ['gemini'],
         statusMessage: 'Unable to determine AI provider status.',
       }
     );
@@ -38,6 +40,8 @@ export async function fetchAIProviderStatus(): Promise<AIProviderStatus> {
       groq: false,
       sambanova: false,
       primaryProvider: 'none',
+      backupProvider: 'none',
+      disabledProviders: ['gemini'],
       statusMessage: err instanceof Error ? err.message : 'Backend API unreachable.',
     };
   }

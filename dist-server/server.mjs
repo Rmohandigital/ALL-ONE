@@ -23,73 +23,253 @@ var firebase_applet_config_default = {
 };
 
 // server/aiProviders.ts
-import { GoogleGenAI } from "@google/genai";
 import { extractText, getDocumentProxy } from "unpdf";
-var GEMINI_FAST_MODEL = "gemini-3.5-flash-lite";
-var GEMINI_MODEL = "gemini-helium";
-var GROQ_MODEL = "llama-3.3-70b-versatile";
-var SAMBANOVA_MODEL = "Meta-Llama-3.3-70B-Instruct";
-var PROVIDER_TIMEOUT_MS = 25e3;
-var cachedGeminiClient = null;
-var cachedGeminiKey = "";
-function getGeminiClient() {
-  const key = process.env.GEMINI_API_KEY?.trim();
-  if (!key || key === "MY_GEMINI_API_KEY") return null;
-  if (!cachedGeminiClient || cachedGeminiKey !== key) {
-    cachedGeminiClient = new GoogleGenAI({
-      apiKey: key,
-      httpOptions: { headers: { "User-Agent": "aistudio-build" } }
-    });
-    cachedGeminiKey = key;
+var GROQ_ENDPOINT = "https://api.groq.com/openai/v1/chat/completions";
+var GROQ_MODELS_ENDPOINT = "https://api.groq.com/openai/v1/models";
+var SAMBANOVA_ENDPOINT = "https://api.sambanova.ai/v1/chat/completions";
+var SAMBANOVA_MODELS_ENDPOINT = "https://api.sambanova.ai/v1/models";
+var PROVIDER_TIMEOUT_MS = Number(process.env.AI_TIMEOUT_MS) || 2e4;
+var FAST_PROVIDER_TIMEOUT_MS = Number(process.env.AI_FAST_TIMEOUT_MS) || 14e3;
+var MODEL_DISCOVERY_TTL_MS = 10 * 60 * 1e3;
+var FAST_MODEL_PREFERENCE = [
+  "llama-3.1-8b-instant",
+  "openai/gpt-oss-20b",
+  "qwen/qwen3-32b",
+  "meta-llama/llama-4-scout-17b-16e-instruct",
+  "llama-3.3-70b-versatile",
+  "openai/gpt-oss-120b",
+  "meta-llama/llama-4-maverick-17b-128e-instruct",
+  "gemma2-9b-it",
+  "llama3-8b-8192"
+];
+var ACCURATE_MODEL_PREFERENCE = [
+  "openai/gpt-oss-120b",
+  "llama-3.3-70b-versatile",
+  "meta-llama/llama-4-maverick-17b-128e-instruct",
+  "qwen/qwen3-32b",
+  "qwen-qwq-32b",
+  "meta-llama/llama-4-scout-17b-16e-instruct",
+  "openai/gpt-oss-20b",
+  "llama-3.1-8b-instant",
+  "Meta-Llama-3.3-70B-Instruct",
+  "Meta-Llama-3.1-70B-Instruct",
+  "Meta-Llama-3.1-8B-Instruct"
+];
+var NON_CHAT_MODEL_REGEX = /(whisper|tts|orpheus|playai|guard|moderation|embed|rerank|safeguard|transcri|audio|image|flux|dall-e|sora|compound-beta)/i;
+var discoveredModelsCache = /* @__PURE__ */ new Map();
+var unavailableModels = /* @__PURE__ */ new Map();
+function isUsableChatModel(modelId) {
+  const clean = modelId.trim();
+  if (!clean) return false;
+  if (NON_CHAT_MODEL_REGEX.test(clean)) return false;
+  return true;
+}
+function rankChatModels(availableIds, mode, preferredFirst = []) {
+  const unique = Array.from(new Set(availableIds.filter(isUsableChatModel)));
+  const prefs = [
+    ...preferredFirst.filter(Boolean),
+    ...mode === "fast" ? FAST_MODEL_PREFERENCE : ACCURATE_MODEL_PREFERENCE
+  ];
+  const score = (id) => {
+    const lower = id.toLowerCase();
+    const idx = prefs.findIndex((p) => p.toLowerCase() === lower);
+    if (idx !== -1) return idx;
+    if (/llama|qwen|gpt-oss|gemma|deepseek|mixtral|mistral/i.test(lower)) return prefs.length + 10;
+    return prefs.length + 50;
+  };
+  return unique.sort((a, b) => score(a) - score(b));
+}
+function isModelMarkedUnavailable(endpoint, model) {
+  const exp = unavailableModels.get(`${endpoint}::${model}`);
+  if (!exp) return false;
+  if (Date.now() > exp) {
+    unavailableModels.delete(`${endpoint}::${model}`);
+    return false;
   }
-  return cachedGeminiClient;
+  return true;
+}
+function markModelUnavailable(endpoint, model, ttlMs = 15 * 60 * 1e3) {
+  unavailableModels.set(`${endpoint}::${model}`, Date.now() + ttlMs);
+}
+async function fetchLiveModelIds(modelsEndpoint, apiKey) {
+  const cached = discoveredModelsCache.get(modelsEndpoint);
+  if (cached && Date.now() < cached.expiresAt) return cached.models;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 5e3);
+  try {
+    const res = await fetch(modelsEndpoint, {
+      method: "GET",
+      headers: { Authorization: `Bearer ${apiKey}` },
+      signal: controller.signal
+    });
+    if (!res.ok) return [];
+    const data = await res.json();
+    const ids = (Array.isArray(data.data) ? data.data : []).filter((entry) => entry && typeof entry.id === "string" && entry.active !== false).map((entry) => entry.id.trim()).filter(isUsableChatModel);
+    if (ids.length > 0) {
+      discoveredModelsCache.set(modelsEndpoint, {
+        models: ids,
+        expiresAt: Date.now() + MODEL_DISCOVERY_TTL_MS
+      });
+    }
+    return ids;
+  } catch {
+    return [];
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+function readSecret(name, placeholder) {
+  const val = process.env[name]?.trim();
+  if (!val || val === placeholder) return null;
+  return val;
+}
+function sanitizeModelOverride(raw, fallback) {
+  const trimmed = raw?.trim();
+  if (!trimmed) return fallback;
+  if (/^(gsk_|sk-|AIza|sambanova_|pk_|rk_)/i.test(trimmed) || /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(trimmed) || trimmed.length > 64 || !/^[A-Za-z0-9][A-Za-z0-9._:/-]*$/.test(trimmed)) {
+    return fallback;
+  }
+  return trimmed;
+}
+function getGroqFastModel() {
+  return sanitizeModelOverride(process.env.GROQ_FAST_MODEL, "llama-3.1-8b-instant");
+}
+function getGroqModel() {
+  return sanitizeModelOverride(process.env.GROQ_MODEL, "llama-3.3-70b-versatile");
+}
+function getSambaNovaModel() {
+  return sanitizeModelOverride(process.env.SAMBANOVA_MODEL, "Meta-Llama-3.3-70B-Instruct");
+}
+function getGroqKey() {
+  return readSecret("GROQ_API_KEY", "MY_GROQ_API_KEY");
+}
+function getSambaNovaKey() {
+  return readSecret("SAMBANOVA_API_KEY", "MY_SAMBANOVA_API_KEY");
+}
+async function buildResolvedProviderChain(mode) {
+  const chain = [];
+  const groqKey = getGroqKey();
+  if (groqKey) {
+    const preferred = mode === "fast" ? [getGroqFastModel(), getGroqModel()] : [getGroqModel(), getGroqFastModel()];
+    const liveIds = await fetchLiveModelIds(GROQ_MODELS_ENDPOINT, groqKey);
+    const ranked = rankChatModels(
+      liveIds.length > 0 ? liveIds : [...preferred, ...FAST_MODEL_PREFERENCE, ...ACCURATE_MODEL_PREFERENCE],
+      mode,
+      liveIds.length > 0 ? preferred.filter((m) => liveIds.includes(m)) : preferred
+    );
+    const usable = ranked.filter((m) => !isModelMarkedUnavailable(GROQ_ENDPOINT, m));
+    const chosen = (usable.length > 0 ? usable : ranked).slice(0, 3);
+    for (const model of chosen) {
+      chain.push({
+        id: "groq",
+        label: "Groq",
+        endpoint: GROQ_ENDPOINT,
+        model,
+        getApiKey: getGroqKey
+      });
+    }
+  }
+  const sambaKey = getSambaNovaKey();
+  if (sambaKey) {
+    const liveSamba = await fetchLiveModelIds(SAMBANOVA_MODELS_ENDPOINT, sambaKey);
+    const sambaPref = getSambaNovaModel();
+    const rankedSamba = rankChatModels(
+      liveSamba.length > 0 ? liveSamba : [sambaPref],
+      mode,
+      liveSamba.includes(sambaPref) ? [sambaPref] : []
+    );
+    const model = rankedSamba.find((m) => !isModelMarkedUnavailable(SAMBANOVA_ENDPOINT, m)) || sambaPref;
+    chain.push({
+      id: "sambanova",
+      label: "SambaNova",
+      endpoint: SAMBANOVA_ENDPOINT,
+      model,
+      getApiKey: getSambaNovaKey
+    });
+  }
+  return chain;
+}
+async function probeLiveProviders() {
+  const groqKey = getGroqKey();
+  const sambaKey = getSambaNovaKey();
+  const groqIds = groqKey ? await fetchLiveModelIds(GROQ_MODELS_ENDPOINT, groqKey) : [];
+  const groqFast = groqIds.length > 0 ? rankChatModels(groqIds, "fast")[0] : void 0;
+  const groqAcc = groqIds.length > 0 ? rankChatModels(groqIds, "accurate")[0] : void 0;
+  const sambaIds = sambaKey ? await fetchLiveModelIds(SAMBANOVA_MODELS_ENDPOINT, sambaKey) : [];
+  return {
+    groq: {
+      configured: Boolean(groqKey),
+      availableModels: groqIds.slice(0, 12),
+      selectedFast: groqFast,
+      selectedAccurate: groqAcc,
+      ...groqKey && groqIds.length === 0 ? { error: "Could not list Groq models" } : {}
+    },
+    sambanova: {
+      configured: Boolean(sambaKey),
+      availableModels: sambaIds.slice(0, 6)
+    },
+    gemini: false
+  };
+}
+var AI_CACHE_TTL_MS = 24 * 60 * 60 * 1e3;
+var AI_CACHE_MAX_ENTRIES = 250;
+var responseCache = /* @__PURE__ */ new Map();
+var inflightRequests = /* @__PURE__ */ new Map();
+function getCachedValue(key) {
+  const entry = responseCache.get(key);
+  if (!entry) return void 0;
+  if (Date.now() > entry.expiresAt) {
+    responseCache.delete(key);
+    return void 0;
+  }
+  responseCache.delete(key);
+  responseCache.set(key, entry);
+  return entry.value;
+}
+function setCachedValue(key, value) {
+  if (responseCache.size >= AI_CACHE_MAX_ENTRIES) {
+    const oldestKey = responseCache.keys().next().value;
+    if (oldestKey !== void 0) responseCache.delete(oldestKey);
+  }
+  responseCache.set(key, { value, expiresAt: Date.now() + AI_CACHE_TTL_MS });
+}
+function buildCacheKey(prefix, parts) {
+  return `${prefix}:${parts.map((p) => String(p ?? "").trim().toLowerCase().replace(/\s+/g, " ")).join("|")}`;
+}
+function getAIProviderStatus() {
+  const groq = Boolean(getGroqKey());
+  const sambanova = Boolean(getSambaNovaKey());
+  const primaryProvider = groq ? "groq" : sambanova ? "sambanova" : "none";
+  const backupProvider = groq && sambanova ? "sambanova" : "none";
+  let statusMessage = "No active AI provider configured. Set GROQ_API_KEY (primary) and SAMBANOVA_API_KEY (backup) on the server.";
+  if (groq && sambanova) {
+    statusMessage = `Groq primary ready (${getGroqFastModel()} fast / ${getGroqModel()} math & PDF) \xB7 SambaNova backup ready (${getSambaNovaModel()}) \xB7 Gemini disabled.`;
+  } else if (groq) {
+    statusMessage = `Groq primary ready (${getGroqFastModel()} fast / ${getGroqModel()} math & PDF) \xB7 SambaNova backup not configured \xB7 Gemini disabled.`;
+  } else if (sambanova) {
+    statusMessage = `Groq key missing \u2014 SambaNova active as backup (${getSambaNovaModel()}) \xB7 Gemini disabled.`;
+  }
+  return {
+    gemini: false,
+    groq,
+    sambanova,
+    primaryProvider,
+    backupProvider,
+    disabledProviders: ["gemini"],
+    models: {
+      groq: `${getGroqFastModel()} / ${getGroqModel()}`,
+      sambanova: getSambaNovaModel()
+    },
+    statusMessage
+  };
+}
+function redactSecrets(text) {
+  return text.replace(/Bearer\s+[A-Za-z0-9._-]+/gi, "Bearer [REDACTED]").replace(/gsk_[A-Za-z0-9_-]+/g, "[REDACTED]").replace(/AIza[A-Za-z0-9_-]+/g, "[REDACTED]").slice(0, 260);
 }
 var MATH_DETECTION_REGEX = /\b(math|maths|mathematics|matrix|matrices|eigenvalue|eigenvector|determinant|rank|echelon|cayley|hamilton|quadratic|diagonaliz|jacobian|calculus|derivative|differenti|integral|integration|partial|taylor|maclaurin|beta|gamma|mean\s+value|rolle|lagrange|cauchy|laplace|fourier|z-transform|convolution|ode|pde|differential\s+equation|vector|curl|divergence|gradient|stokes|gauss|green'?s?\s+theorem|complex|residue|analytic|euler|runge|newton|raphson|simpson|trapezoidal|interpolation|probability|bayes|poisson|binomial|normal\s+distribution|variance|standard\s+deviation|correlation|regression|statistics|algebra|trigonometr|logarithm|polynomial|limit|series|convergen|solve|evaluate|compute|calculate|simplify|prove|verify|find\s+the\s+value|kvl|kcl|ohm|impedance|phasor|torque|stress|strain|deflection|entropy|efficiency|big[- ]o|time\s+complexity|recurrence|master\s+theorem|modulus|gcd|discrete)\b|[=+^]|\\frac|\\int|\\sum|\\lim|d\/dx|dy\/dx/i;
 function isMathOrNumericalQuery(...parts) {
   const combined = parts.filter(Boolean).join(" ");
   return MATH_DETECTION_REGEX.test(combined);
-}
-function withTimeout(promise, ms, label) {
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(`${label} timed out after ${Math.round(ms / 1e3)}s`)), ms);
-    promise.then(
-      (value) => {
-        clearTimeout(timer);
-        resolve(value);
-      },
-      (err) => {
-        clearTimeout(timer);
-        reject(err);
-      }
-    );
-  });
-}
-function getGroqKey() {
-  const key = process.env.GROQ_API_KEY?.trim();
-  return key && key !== "MY_GROQ_API_KEY" ? key : null;
-}
-function getSambaNovaKey() {
-  const key = process.env.SAMBANOVA_API_KEY?.trim();
-  return key && key !== "MY_SAMBANOVA_API_KEY" ? key : null;
-}
-function getAIProviderStatus() {
-  const gemini = Boolean(getGeminiClient());
-  const groq = Boolean(getGroqKey());
-  const sambanova = Boolean(getSambaNovaKey());
-  let primaryProvider = "none";
-  if (gemini) primaryProvider = "gemini";
-  else if (groq) primaryProvider = "groq";
-  else if (sambanova) primaryProvider = "sambanova";
-  let statusMessage = "No AI providers configured on the server.";
-  if (primaryProvider === "gemini") {
-    const backups = [groq ? "Groq" : null, sambanova ? "SambaNova" : null].filter(Boolean);
-    statusMessage = backups.length ? `Gemini primary ready (backup: ${backups.join(", ")}).` : "Gemini primary ready.";
-  } else if (primaryProvider === "groq") {
-    statusMessage = "Groq active as primary fallback (Gemini key not set).";
-  } else if (primaryProvider === "sambanova") {
-    statusMessage = "SambaNova active as fallback (Gemini/Groq keys not set).";
-  }
-  return { gemini, groq, sambanova, primaryProvider, statusMessage };
 }
 async function extractPdfTextAndPages(buffer) {
   const uint8 = new Uint8Array(buffer);
@@ -100,9 +280,9 @@ async function extractPdfTextAndPages(buffer) {
   return { text, pageCount };
 }
 function safeJsonParse(raw) {
-  const trimmed = raw.trim();
-  const fencedMatch = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  const candidate = fencedMatch ? fencedMatch[1].trim() : trimmed;
+  const stripped = raw.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
+  const fencedMatch = stripped.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const candidate = fencedMatch ? fencedMatch[1].trim() : stripped;
   try {
     return JSON.parse(candidate);
   } catch {
@@ -114,150 +294,121 @@ function safeJsonParse(raw) {
     throw new Error("AI response could not be parsed as valid structured JSON.");
   }
 }
-async function callOpenAICompatible(endpoint, apiKey, model, systemPrompt, userPrompt) {
+async function callOpenAICompatible(endpoint, apiKey, model, systemPrompt, userPrompt, options) {
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), PROVIDER_TIMEOUT_MS);
+  const timeout = setTimeout(() => controller.abort(), options?.timeoutMs ?? PROVIDER_TIMEOUT_MS);
+  const useJsonMode = options?.useJsonMode !== false;
   try {
+    const bodyPayload = {
+      model,
+      ...useJsonMode ? { response_format: { type: "json_object" } } : {},
+      temperature: options?.temperature ?? 0.2,
+      ...options?.maxTokens ? { max_tokens: options.maxTokens } : {},
+      messages: [
+        { role: "system", content: systemPrompt },
+        { role: "user", content: userPrompt }
+      ]
+    };
     const response = await fetch(endpoint, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         Authorization: `Bearer ${apiKey}`
       },
-      body: JSON.stringify({
-        model,
-        response_format: { type: "json_object" },
-        messages: [
-          { role: "system", content: systemPrompt },
-          { role: "user", content: userPrompt }
-        ]
-      }),
+      body: JSON.stringify(bodyPayload),
       signal: controller.signal
     });
     if (!response.ok) {
       const errText = await response.text().catch(() => "");
-      throw new Error(`HTTP ${response.status}: ${errText.slice(0, 240)}`);
+      if (useJsonMode && response.status === 400 && /response_format|json_validate_failed|json_object|structured/i.test(errText)) {
+        clearTimeout(timeout);
+        return await callOpenAICompatible(endpoint, apiKey, model, systemPrompt, userPrompt, {
+          ...options,
+          useJsonMode: false
+        });
+      }
+      if (response.status === 404 || /model_not_found|does not exist|decommissioned/i.test(errText)) {
+        markModelUnavailable(endpoint, model);
+        throw new Error(`HTTP 404 (model unavailable): ${model}`);
+      }
+      if (response.status === 402 || /PAYMENT_METHOD_REQUIRED/i.test(errText)) {
+        markModelUnavailable(endpoint, model, 5 * 60 * 1e3);
+        throw new Error(`HTTP 402 (billing/payment method required on provider account)`);
+      }
+      const reason = response.status === 429 ? "rate limit reached" : response.status >= 500 ? "service temporarily unavailable" : `request error`;
+      throw new Error(`HTTP ${response.status} (${reason}): ${redactSecrets(errText)}`);
     }
     const data = await response.json();
     const content = data.choices?.[0]?.message?.content;
-    if (!content) {
-      throw new Error("Empty response received from backup AI provider.");
+    if (!content || !content.trim()) {
+      throw new Error("Empty response received from provider.");
     }
     return content;
+  } catch (err) {
+    if (err instanceof Error && err.name === "AbortError") {
+      throw new Error(`Request timed out after ${Math.round((options?.timeoutMs ?? PROVIDER_TIMEOUT_MS) / 1e3)}s`);
+    }
+    throw err instanceof Error ? new Error(redactSecrets(err.message)) : new Error("Unknown network error");
   } finally {
     clearTimeout(timeout);
   }
 }
-var SYLLABUS_EXTRACTION_SCHEMA = {
-  type: "object",
-  properties: {
-    programmeName: { type: "string" },
-    university: { type: "string" },
-    regulation: { type: "string" },
-    branchName: { type: "string" },
-    semester: { type: "number" },
-    academicYear: { type: "number" },
-    warnings: { type: "array", items: { type: "string" } },
-    subjects: {
-      type: "array",
-      items: {
-        type: "object",
-        properties: {
-          subjectName: { type: "string" },
-          subjectCode: { type: "string" },
-          credits: { type: "number" },
-          description: { type: "string" },
-          semester: { type: "number" },
-          needsReview: { type: "boolean" },
-          reviewNote: { type: "string" },
-          units: {
-            type: "array",
-            items: {
-              type: "object",
-              properties: {
-                unitNumber: { type: "number" },
-                unitTitle: { type: "string" },
-                syllabusSummary: { type: "string" },
-                learningObjectives: { type: "array", items: { type: "string" } },
-                sourcePage: { type: "string" },
-                needsReview: { type: "boolean" },
-                reviewNote: { type: "string" },
-                topics: {
-                  type: "array",
-                  items: {
-                    type: "object",
-                    properties: {
-                      title: { type: "string" },
-                      content: { type: "string" },
-                      subtopics: { type: "array", items: { type: "string" } },
-                      isImportant: { type: "boolean" },
-                      needsReview: { type: "boolean" },
-                      reviewNote: { type: "string" }
-                    },
-                    required: ["title", "content", "subtopics", "isImportant", "needsReview", "reviewNote"]
-                  }
-                }
-              },
-              required: [
-                "unitNumber",
-                "unitTitle",
-                "syllabusSummary",
-                "learningObjectives",
-                "sourcePage",
-                "needsReview",
-                "reviewNote",
-                "topics"
-              ]
-            }
-          },
-          syllabusQuestions: {
-            type: "array",
-            items: {
-              type: "object",
-              properties: {
-                question: { type: "string" },
-                answerHint: { type: "string" },
-                marks: { type: "number" },
-                difficulty: { type: "string", enum: ["easy", "medium", "hard"] },
-                unitNumber: { type: "number" }
-              },
-              required: ["question", "answerHint", "marks", "difficulty"]
-            }
-          },
-          aiRevisionQuestions: {
-            type: "array",
-            items: {
-              type: "object",
-              properties: {
-                question: { type: "string" },
-                answerHint: { type: "string" },
-                marks: { type: "number" },
-                difficulty: { type: "string", enum: ["easy", "medium", "hard"] },
-                unitNumber: { type: "number" }
-              },
-              required: ["question", "answerHint", "marks", "difficulty"]
-            }
-          }
-        },
-        required: [
-          "subjectName",
-          "subjectCode",
-          "credits",
-          "description",
-          "semester",
-          "needsReview",
-          "reviewNote",
-          "units",
-          "syllabusQuestions",
-          "aiRevisionQuestions"
-        ]
-      }
+async function executeWithFailover(params) {
+  const startedAt = Date.now();
+  const chain = params._chainOverride ?? await buildResolvedProviderChain(params.mode ?? "accurate");
+  const attemptedProviders = [];
+  const errors = [];
+  const transport = params._transport;
+  for (let i = 0; i < chain.length; i++) {
+    const provider = chain[i];
+    const apiKey = provider.getApiKey();
+    if (!apiKey) {
+      errors.push(`${provider.label}: API key not configured`);
+      continue;
     }
-  },
-  required: ["programmeName", "university", "regulation", "branchName", "semester", "academicYear", "warnings", "subjects"]
-};
+    attemptedProviders.push(provider.id);
+    try {
+      const raw = transport ? await transport(
+        { id: provider.id, endpoint: provider.endpoint, model: provider.model, apiKey },
+        params.systemPrompt,
+        params.userPrompt
+      ) : await callOpenAICompatible(
+        provider.endpoint,
+        apiKey,
+        provider.model,
+        params.systemPrompt,
+        params.userPrompt,
+        {
+          temperature: params.temperature,
+          timeoutMs: params.timeoutMs ?? (params.mode === "fast" ? FAST_PROVIDER_TIMEOUT_MS : PROVIDER_TIMEOUT_MS),
+          maxTokens: params.maxTokens
+        }
+      );
+      const parsed = safeJsonParse(raw);
+      const validated = params.validate(parsed);
+      return {
+        data: validated,
+        providerUsed: provider.id,
+        attemptedProviders,
+        failoverUsed: attemptedProviders.length > 1 || provider.id !== "groq",
+        elapsedMs: Date.now() - startedAt
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? redactSecrets(err.message) : "Unexpected provider error";
+      errors.push(`${provider.label} (${provider.model}): ${msg}`);
+    }
+  }
+  if (attemptedProviders.length === 0) {
+    throw new Error(
+      `${params.operationLabel} could not start because neither GROQ_API_KEY (primary) nor SAMBANOVA_API_KEY (backup) is configured on the server. Gemini is disabled.`
+    );
+  }
+  throw new Error(
+    `${params.operationLabel} failed on all configured providers (${errors.join(" | ")}). Please retry in a moment.`
+  );
+}
 var SYLLABUS_SYSTEM_PROMPT = `You are an academic syllabus extraction engine for the ALL ONE platform.
-Extract ONLY the actual content present in the uploaded syllabus PDF.
+Extract ONLY the actual content present in the uploaded syllabus PDF text.
 STRICT ACCURACY RULES:
 1. Preserve the original syllabus meaning, subject names, subject codes, credits, unit numbers, unit titles, topics, subtopics, and learning objectives.
 2. NEVER invent missing subject names, official subject codes, unit titles, or syllabus topics.
@@ -265,8 +416,8 @@ STRICT ACCURACY RULES:
 4. Put questions explicitly printed in the PDF under syllabusQuestions. If none exist in the PDF, return an empty array for syllabusQuestions.
 5. You may provide up to 3 recommended revision questions per subject strictly derived from the extracted topics under aiRevisionQuestions (these are explicitly marked AI-generated in the app).
 6. Do NOT mix content from other programmes, branches, or regulations.
-7. Return clean, valid JSON strictly matching the requested schema.`;
-function normalizeExtraction(parsed, meta, providerUsed, elapsedMs = 0) {
+7. Return ONLY clean, valid JSON strictly matching the requested schema.`;
+function normalizeExtraction(parsed, meta) {
   const rawSubjects = Array.isArray(parsed.subjects) ? parsed.subjects : [];
   const warnings = Array.isArray(parsed.warnings) ? parsed.warnings.map((w) => String(w || "").trim()).filter(Boolean).slice(0, 30) : [];
   const subjects = rawSubjects.map((entry) => {
@@ -359,17 +510,20 @@ function normalizeExtraction(parsed, meta, providerUsed, elapsedMs = 0) {
     subjects,
     warnings,
     pageCount: meta.pageCount,
-    providerUsed,
-    elapsedMs,
     extractedAtIso: (/* @__PURE__ */ new Date()).toISOString()
   };
 }
 async function runSyllabusExtraction(pdfBuffer, meta) {
-  const startedAt = Date.now();
   const { text: extractedText, pageCount } = await extractPdfTextAndPages(pdfBuffer).catch(() => ({
     text: "",
     pageCount: 0
   }));
+  const trimmedText = extractedText.slice(0, 45e3);
+  if (trimmedText.length < 40) {
+    throw new Error(
+      "No selectable text layer was found in this PDF. Please upload a text-based PDF (OCR-scanned PDFs require selectable text for Groq and SambaNova processing)."
+    );
+  }
   const contextHeader = [
     `Uploaded PDF Filename: ${meta.fileName}`,
     `Expected Programme: ${meta.programmeId === "btech" ? "B.Tech" : "Degree"}`,
@@ -380,169 +534,32 @@ async function runSyllabusExtraction(pdfBuffer, meta) {
     `Expected Semester: ${meta.semester}`,
     `PDF Page Count: ${pageCount || "Unknown"}`
   ].join("\n");
-  const trimmedText = extractedText.slice(0, 45e3);
-  const hasSelectableText = trimmedText.length >= 120;
-  const textPrompt = `${contextHeader}
+  const userPrompt = `${contextHeader}
 
 Return JSON with top-level keys: programmeName, university, regulation, branchName, semester, academicYear, warnings (string[]), subjects (array of {subjectName, subjectCode, credits, description, semester, needsReview, reviewNote, units: [{unitNumber, unitTitle, syllabusSummary, learningObjectives, sourcePage, needsReview, reviewNote, topics: [{title, content, subtopics, isImportant, needsReview, reviewNote}]}], syllabusQuestions: [{question, answerHint, marks, difficulty, unitNumber}], aiRevisionQuestions: [{question, answerHint, marks, difficulty, unitNumber}]}).
 
 --- EXTRACTED PDF TEXT ---
 ${trimmedText}`;
-  const errors = [];
-  const gemini = getGeminiClient();
-  if (gemini) {
-    try {
-      const inputPayload = hasSelectableText ? `${contextHeader}
-
-Extract every subject, unit, topic, subtopic, learning objective, and any syllabus-listed questions from this syllabus text. Do NOT invent missing official details; mark unclear items with needsReview=true.
-
---- EXTRACTED PDF TEXT ---
-${trimmedText}` : [
-        {
-          type: "document",
-          mime_type: "application/pdf",
-          data: pdfBuffer.toString("base64")
-        },
-        {
-          type: "text",
-          text: `${contextHeader}
-
-Extract every subject, unit, topic, subtopic, learning objective, and any syllabus-listed questions from this PDF. Do NOT invent missing official details; mark unclear items with needsReview=true.`
-        }
-      ];
-      const candidateModels = hasSelectableText ? [GEMINI_FAST_MODEL, GEMINI_MODEL] : [GEMINI_MODEL];
-      for (const model of candidateModels) {
-        try {
-          const interaction = await withTimeout(
-            gemini.interactions.create({
-              model,
-              system_instruction: SYLLABUS_SYSTEM_PROMPT,
-              input: inputPayload,
-              response_format: {
-                type: "text",
-                mime_type: "application/json",
-                schema: SYLLABUS_EXTRACTION_SCHEMA
-              },
-              generation_config: {
-                thinking_level: "minimal"
-              },
-              store: false
-            }),
-            hasSelectableText ? PROVIDER_TIMEOUT_MS : 45e3,
-            `Gemini extraction (${model})`
-          );
-          const jsonStr = interaction.output_text?.trim();
-          if (!jsonStr) throw new Error("Gemini returned empty output.");
-          const parsed = safeJsonParse(jsonStr);
-          return normalizeExtraction(parsed, { ...meta, pageCount }, "gemini", Date.now() - startedAt);
-        } catch (err) {
-          errors.push(`Gemini(${model}): ${err instanceof Error ? err.message : String(err)}`);
-        }
+  const result = await executeWithFailover({
+    operationLabel: "Syllabus extraction",
+    systemPrompt: SYLLABUS_SYSTEM_PROMPT,
+    userPrompt,
+    temperature: 0.1,
+    timeoutMs: 45e3,
+    validate: (parsed) => {
+      if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.subjects)) {
+        throw new Error("Provider returned JSON without a valid subjects array.");
       }
-    } catch (err) {
-      errors.push(`Gemini: ${err instanceof Error ? err.message : String(err)}`);
+      return normalizeExtraction(parsed, { ...meta, pageCount });
     }
-  }
-  if (!trimmedText) {
-    if (errors.length > 0) {
-      throw new Error(
-        `AI extraction failed (${errors.join(" | ")}). Additionally, no selectable text layer was found in this PDF for backup text providers.`
-      );
-    }
-    throw new Error(
-      "No AI provider is configured and no selectable text could be read from this PDF. Please check GEMINI_API_KEY in Settings > Secrets."
-    );
-  }
-  const groqKey = getGroqKey();
-  if (groqKey) {
-    try {
-      const raw = await callOpenAICompatible(
-        "https://api.groq.com/openai/v1/chat/completions",
-        groqKey,
-        GROQ_MODEL,
-        SYLLABUS_SYSTEM_PROMPT,
-        textPrompt
-      );
-      const parsed = safeJsonParse(raw);
-      return normalizeExtraction(parsed, { ...meta, pageCount }, "groq", Date.now() - startedAt);
-    } catch (err) {
-      errors.push(`Groq: ${err instanceof Error ? err.message : String(err)}`);
-    }
-  }
-  const sambaKey = getSambaNovaKey();
-  if (sambaKey) {
-    try {
-      const raw = await callOpenAICompatible(
-        "https://api.sambanova.ai/v1/chat/completions",
-        sambaKey,
-        SAMBANOVA_MODEL,
-        SYLLABUS_SYSTEM_PROMPT,
-        textPrompt
-      );
-      const parsed = safeJsonParse(raw);
-      return normalizeExtraction(parsed, { ...meta, pageCount }, "sambanova", Date.now() - startedAt);
-    } catch (err) {
-      errors.push(`SambaNova: ${err instanceof Error ? err.message : String(err)}`);
-    }
-  }
-  throw new Error(
-    errors.length > 0 ? `All configured AI providers failed. ${errors.join(" | ")}` : "No AI provider is configured on the server. Please verify GEMINI_API_KEY in Settings > Secrets."
-  );
+  });
+  return {
+    ...result.data,
+    providerUsed: result.providerUsed,
+    failoverUsed: result.failoverUsed,
+    elapsedMs: result.elapsedMs
+  };
 }
-var STUDY_CONTENT_SCHEMA = {
-  type: "object",
-  properties: {
-    simpleExplanation: { type: "string" },
-    detailedExplanation: { type: "string" },
-    importantExamTopics: { type: "array", items: { type: "string" } },
-    revisionNotes: { type: "string" },
-    shortAnswerQuestions: {
-      type: "array",
-      items: {
-        type: "object",
-        properties: {
-          question: { type: "string" },
-          answer: { type: "string" },
-          marks: { type: "number" }
-        },
-        required: ["question", "answer", "marks"]
-      }
-    },
-    longAnswerQuestions: {
-      type: "array",
-      items: {
-        type: "object",
-        properties: {
-          question: { type: "string" },
-          answerOutline: { type: "string" },
-          marks: { type: "number" }
-        },
-        required: ["question", "answerOutline", "marks"]
-      }
-    },
-    practiceQuestions: {
-      type: "array",
-      items: {
-        type: "object",
-        properties: {
-          question: { type: "string" },
-          hint: { type: "string" },
-          difficulty: { type: "string", enum: ["easy", "medium", "hard"] }
-        },
-        required: ["question", "hint", "difficulty"]
-      }
-    }
-  },
-  required: [
-    "simpleExplanation",
-    "detailedExplanation",
-    "importantExamTopics",
-    "revisionNotes",
-    "shortAnswerQuestions",
-    "longAnswerQuestions",
-    "practiceQuestions"
-  ]
-};
 var STUDY_SYSTEM_PROMPT = `You are an academic study material generator for ALL ONE.
 Use ONLY the provided official syllabus unit and topics as the source of truth.
 Do NOT introduce unrelated topics outside the syllabus unit.
@@ -551,8 +568,8 @@ MATHEMATICS & NUMERICAL ACCURACY RULES:
 - Format EVERY mathematical formula, fraction, matrix, integral, derivative, limit, root, exponent, and Greek symbol using valid LaTeX: $...$ for inline math and $$...$$ on its own line for display equations.
 - For matrices use \\begin{bmatrix} ... \\end{bmatrix}. Never write garbled plain-text fractions or loose backslashes outside $...$.
 - Verify every arithmetic sign, matrix determinant/trace, eigenvalue, derivative, and integration limit step-by-step before outputting the final answer.
-Return clear, accurate, exam-oriented JSON strictly matching the schema.`;
-function normalizeStudyContent(parsed, providerUsed, elapsedMs = 0) {
+Return ONLY valid JSON with keys: simpleExplanation (string), detailedExplanation (string), importantExamTopics (string[]), revisionNotes (string), shortAnswerQuestions ([{question, answer, marks}]), longAnswerQuestions ([{question, answerOutline, marks}]), practiceQuestions ([{question, hint, difficulty}]).`;
+function normalizeStudyContent(parsed) {
   const shortAnswerQuestions = (Array.isArray(parsed.shortAnswerQuestions) ? parsed.shortAnswerQuestions : []).map((item) => {
     const q = item && typeof item === "object" ? item : {};
     return {
@@ -579,16 +596,19 @@ function normalizeStudyContent(parsed, providerUsed, elapsedMs = 0) {
       difficulty
     };
   }).filter((q) => q.question).slice(0, 10);
+  const simpleExplanation = String(parsed.simpleExplanation || "").trim().slice(0, 6e3);
+  const detailedExplanation = String(parsed.detailedExplanation || "").trim().slice(0, 1e4);
+  if (!simpleExplanation && !detailedExplanation && shortAnswerQuestions.length === 0) {
+    throw new Error("Provider returned empty study material JSON.");
+  }
   return {
-    simpleExplanation: String(parsed.simpleExplanation || "").trim().slice(0, 6e3),
-    detailedExplanation: String(parsed.detailedExplanation || "").trim().slice(0, 1e4),
+    simpleExplanation,
+    detailedExplanation,
     importantExamTopics: (Array.isArray(parsed.importantExamTopics) ? parsed.importantExamTopics : []).map((t) => String(t || "").trim()).filter(Boolean).slice(0, 20),
     revisionNotes: String(parsed.revisionNotes || "").trim().slice(0, 8e3),
     shortAnswerQuestions,
     longAnswerQuestions,
-    practiceQuestions,
-    providerUsed,
-    elapsedMs
+    practiceQuestions
   };
 }
 async function runStudyContentGeneration(input) {
@@ -597,7 +617,13 @@ async function runStudyContentGeneration(input) {
     return `${i + 1}. ${t.title}${subs}
    ${t.content}`;
   }).join("\n");
-  const prompt = [
+  const mathHeavy = isMathOrNumericalQuery(
+    input.subjectName,
+    input.unitTitle,
+    input.syllabusSummary,
+    ...input.topics.map((t) => `${t.title} ${t.content}`)
+  );
+  const userPrompt = [
     `Programme: ${input.programmeName}`,
     `Regulation: ${input.regulation}`,
     `Subject: ${input.subjectName} (${input.subjectCode})`,
@@ -613,121 +639,50 @@ ${topicText || "No individual topics listed; use the unit title and summary stri
     "- revisionNotes: crisp last-minute revision summary",
     "- shortAnswerQuestions: 4-5 short-answer questions (2-3 marks) with concise answers",
     "- longAnswerQuestions: 3-4 essay/analytical questions (10 marks) with structured answer outlines",
-    "- practiceQuestions: 4 practice questions with hints and difficulty"
+    '- practiceQuestions: 4 practice questions with hints and difficulty ("easy" | "medium" | "hard")'
   ].join("\n");
-  const startedAt = Date.now();
-  const errors = [];
-  const mathHeavy = isMathOrNumericalQuery(
-    input.subjectName,
-    input.unitTitle,
-    input.syllabusSummary,
-    ...input.topics.map((t) => `${t.title} ${t.content}`)
-  );
-  const gemini = getGeminiClient();
-  if (gemini) {
-    const modelsToTry = mathHeavy ? [
-      { model: GEMINI_MODEL, thinking: "medium", timeout: 45e3 },
-      { model: GEMINI_FAST_MODEL, thinking: "low", timeout: 3e4 }
-    ] : [
-      { model: GEMINI_FAST_MODEL, thinking: "minimal", timeout: PROVIDER_TIMEOUT_MS },
-      { model: GEMINI_MODEL, thinking: "minimal", timeout: PROVIDER_TIMEOUT_MS }
-    ];
-    for (const candidate of modelsToTry) {
-      try {
-        const interaction = await withTimeout(
-          gemini.interactions.create({
-            model: candidate.model,
-            system_instruction: STUDY_SYSTEM_PROMPT,
-            input: prompt,
-            response_format: {
-              type: "text",
-              mime_type: "application/json",
-              schema: STUDY_CONTENT_SCHEMA
-            },
-            generation_config: {
-              thinking_level: candidate.thinking
-            },
-            store: false
-          }),
-          candidate.timeout,
-          `Gemini (${candidate.model})`
-        );
-        const jsonStr = interaction.output_text?.trim();
-        if (!jsonStr) throw new Error("Gemini returned empty output.");
-        return normalizeStudyContent(safeJsonParse(jsonStr), "gemini", Date.now() - startedAt);
-      } catch (err) {
-        errors.push(`Gemini(${candidate.model}): ${err instanceof Error ? err.message : String(err)}`);
-      }
-    }
+  const cacheKey = buildCacheKey("unit-guide", [
+    input.programmeName,
+    input.subjectCode,
+    input.regulation,
+    input.unitNumber,
+    input.unitTitle
+  ]);
+  const cached = getCachedValue(cacheKey);
+  if (cached) {
+    return { ...cached, elapsedMs: 0 };
   }
-  const groqKey = getGroqKey();
-  if (groqKey) {
-    try {
-      const raw = await callOpenAICompatible(
-        "https://api.groq.com/openai/v1/chat/completions",
-        groqKey,
-        GROQ_MODEL,
-        STUDY_SYSTEM_PROMPT,
-        prompt
-      );
-      return normalizeStudyContent(safeJsonParse(raw), "groq", Date.now() - startedAt);
-    } catch (err) {
-      errors.push(`Groq: ${err instanceof Error ? err.message : String(err)}`);
-    }
+  const inflight = inflightRequests.get(cacheKey);
+  if (inflight) {
+    return await inflight;
   }
-  const sambaKey = getSambaNovaKey();
-  if (sambaKey) {
-    try {
-      const raw = await callOpenAICompatible(
-        "https://api.sambanova.ai/v1/chat/completions",
-        sambaKey,
-        SAMBANOVA_MODEL,
-        STUDY_SYSTEM_PROMPT,
-        prompt
-      );
-      return normalizeStudyContent(safeJsonParse(raw), "sambanova", Date.now() - startedAt);
-    } catch (err) {
-      errors.push(`SambaNova: ${err instanceof Error ? err.message : String(err)}`);
-    }
+  const task = (async () => {
+    const result = await executeWithFailover({
+      operationLabel: "AI study guide generation",
+      systemPrompt: STUDY_SYSTEM_PROMPT,
+      userPrompt,
+      mode: mathHeavy ? "accurate" : "fast",
+      temperature: mathHeavy ? 0.1 : 0.25,
+      timeoutMs: mathHeavy ? 24e3 : 16e3,
+      maxTokens: mathHeavy ? 2600 : 2200,
+      validate: normalizeStudyContent
+    });
+    const payload = {
+      ...result.data,
+      providerUsed: result.providerUsed,
+      failoverUsed: result.failoverUsed,
+      elapsedMs: result.elapsedMs
+    };
+    setCachedValue(cacheKey, payload);
+    return payload;
+  })();
+  inflightRequests.set(cacheKey, task);
+  try {
+    return await task;
+  } finally {
+    inflightRequests.delete(cacheKey);
   }
-  throw new Error(
-    errors.length > 0 ? `Study content generation failed. ${errors.join(" | ")}` : "No AI provider is configured on the server. Please verify GEMINI_API_KEY in Settings > Secrets."
-  );
 }
-var TOPIC_ANSWER_SCHEMA = {
-  type: "object",
-  properties: {
-    directAnswer: { type: "string" },
-    simpleExplanation: { type: "string" },
-    detailedAnswer: { type: "string" },
-    keyPoints: { type: "array", items: { type: "string" } },
-    shortQA: {
-      type: "array",
-      items: {
-        type: "object",
-        properties: {
-          question: { type: "string" },
-          answer: { type: "string" },
-          marks: { type: "number" }
-        },
-        required: ["question", "answer", "marks"]
-      }
-    },
-    longQA: {
-      type: "array",
-      items: {
-        type: "object",
-        properties: {
-          question: { type: "string" },
-          answerOutline: { type: "string" },
-          marks: { type: "number" }
-        },
-        required: ["question", "answerOutline", "marks"]
-      }
-    }
-  },
-  required: ["directAnswer", "simpleExplanation", "detailedAnswer", "keyPoints", "shortQA", "longQA"]
-};
 var TOPIC_ANSWER_SYSTEM_PROMPT = `You are a fast, highly accurate academic tutor for ALL ONE (JNTUH B.Tech & Osmania University Degree CBCS).
 Answer strictly based on the given syllabus topic. Be clear, exam-oriented, concise, and easy to memorize.
 If the student asked a specific question or math problem, solve it directly and completely in directAnswer first.
@@ -742,30 +697,19 @@ CRITICAL MATHEMATICS & NUMERICAL ACCURACY RULES:
    - Matrices: $$\\begin{bmatrix} a & b \\\\ c & d \\end{bmatrix}$$
    - Fractions: \\frac{a}{b}, Integrals: \\int_{a}^{b} f(x)\\,dx
 3. Never leave raw LaTeX commands outside $...$ or $$...$$ delimiters.
-Return strictly valid JSON matching the schema.`;
-async function runTopicAnswerGeneration(input) {
-  const startedAt = Date.now();
-  const prompt = [
-    `Programme: ${input.programmeName}`,
-    `Subject: ${input.subjectName} (${input.subjectCode})`,
-    `Unit ${input.unitNumber}: ${input.unitTitle}`,
-    `Topic: ${input.topicTitle}`,
-    `Syllabus Scope: ${input.topicContent}`,
-    input.subtopics?.length ? `Subtopics: ${input.subtopics.join(", ")}` : "",
-    input.question ? `Student Specific Question: ${input.question}` : "",
-    "",
-    "Produce a fast, exam-ready JSON response:",
-    input.question ? "- directAnswer: clear, direct answer to the student specific question (with formula/example if applicable)" : '- directAnswer: ""',
-    "- simpleExplanation: easy beginner-friendly explanation in 2-4 crisp sentences",
-    "- detailedAnswer: structured exam-ready answer with clear headings/bullets (suitable for 5-10 marks)",
-    "- keyPoints: 4-6 short memory bullets for quick revision",
-    "- shortQA: 3 short exam questions (2-3 marks) with crisp answers",
-    "- longQA: 1-2 essay/analytical exam questions (10 marks) with structured answer outline"
-  ].filter(Boolean).join("\n");
-  const normalize = (parsed, providerUsed) => ({
-    directAnswer: String(parsed.directAnswer || "").trim().slice(0, 4e3),
-    simpleExplanation: String(parsed.simpleExplanation || "").trim().slice(0, 3e3),
-    detailedAnswer: String(parsed.detailedAnswer || "").trim().slice(0, 8e3),
+4. Remember JSON escaping: double every backslash inside JSON strings (e.g., \\\\frac, \\\\begin{bmatrix}).
+Return ONLY valid JSON with keys: directAnswer (string), simpleExplanation (string), detailedAnswer (string), keyPoints (string[]), shortQA ([{question, answer, marks}]), longQA ([{question, answerOutline, marks}]).`;
+function normalizeTopicAnswer(parsed) {
+  const directAnswer = String(parsed.directAnswer || "").trim().slice(0, 4e3);
+  const simpleExplanation = String(parsed.simpleExplanation || "").trim().slice(0, 3e3);
+  const detailedAnswer = String(parsed.detailedAnswer || "").trim().slice(0, 8e3);
+  if (!directAnswer && !simpleExplanation && !detailedAnswer) {
+    throw new Error("Provider returned empty topic answer JSON.");
+  }
+  return {
+    directAnswer,
+    simpleExplanation,
+    detailedAnswer,
     keyPoints: (Array.isArray(parsed.keyPoints) ? parsed.keyPoints : []).map((p) => String(p || "").trim()).filter(Boolean).slice(0, 10),
     shortQA: (Array.isArray(parsed.shortQA) ? parsed.shortQA : []).map((entry) => {
       const q = entry && typeof entry === "object" ? entry : {};
@@ -782,11 +726,10 @@ async function runTopicAnswerGeneration(input) {
         answerOutline: String(q.answerOutline || "").trim().slice(0, 2200),
         marks: Math.max(5, Math.min(15, Math.round(Number(q.marks) || 10)))
       };
-    }).filter((q) => q.question && q.answerOutline).slice(0, 4),
-    providerUsed,
-    elapsedMs: Date.now() - startedAt
-  });
-  const errors = [];
+    }).filter((q) => q.question && q.answerOutline).slice(0, 4)
+  };
+}
+async function runTopicAnswerGeneration(input) {
   const mathHeavy = isMathOrNumericalQuery(
     input.subjectName,
     input.unitTitle,
@@ -794,76 +737,64 @@ async function runTopicAnswerGeneration(input) {
     input.topicContent,
     input.question
   );
-  const gemini = getGeminiClient();
-  if (gemini) {
-    const modelsToTry = mathHeavy ? [
-      { model: GEMINI_MODEL, thinking: "medium", timeout: 45e3 },
-      { model: GEMINI_FAST_MODEL, thinking: "low", timeout: 3e4 }
-    ] : [
-      { model: GEMINI_FAST_MODEL, thinking: "minimal", timeout: PROVIDER_TIMEOUT_MS },
-      { model: GEMINI_MODEL, thinking: "minimal", timeout: PROVIDER_TIMEOUT_MS }
-    ];
-    for (const candidate of modelsToTry) {
-      try {
-        const interaction = await withTimeout(
-          gemini.interactions.create({
-            model: candidate.model,
-            system_instruction: TOPIC_ANSWER_SYSTEM_PROMPT,
-            input: prompt,
-            response_format: {
-              type: "text",
-              mime_type: "application/json",
-              schema: TOPIC_ANSWER_SCHEMA
-            },
-            generation_config: {
-              thinking_level: candidate.thinking
-            },
-            store: false
-          }),
-          candidate.timeout,
-          `Gemini (${candidate.model})`
-        );
-        const jsonStr = interaction.output_text?.trim();
-        if (!jsonStr) throw new Error("Gemini returned empty output.");
-        return normalize(safeJsonParse(jsonStr), "gemini");
-      } catch (err) {
-        errors.push(`Gemini(${candidate.model}): ${err instanceof Error ? err.message : String(err)}`);
-      }
-    }
+  const userPrompt = [
+    `Programme: ${input.programmeName}`,
+    `Subject: ${input.subjectName} (${input.subjectCode})`,
+    `Unit ${input.unitNumber}: ${input.unitTitle}`,
+    `Topic: ${input.topicTitle}`,
+    `Syllabus Scope: ${input.topicContent}`,
+    input.subtopics?.length ? `Subtopics: ${input.subtopics.join(", ")}` : "",
+    input.question ? `Student Specific Question: ${input.question}` : "",
+    "",
+    "Produce an accurate, exam-ready JSON response:",
+    input.question ? "- directAnswer: complete, verified answer to the student specific question (with step-by-step LaTeX calculation and verification check if math/numerical)" : '- directAnswer: ""',
+    "- simpleExplanation: easy beginner-friendly explanation in 2-4 crisp sentences",
+    "- detailedAnswer: structured exam-ready answer with clear headings/bullets (suitable for 5-10 marks)",
+    "- keyPoints: 4-6 short memory bullets/formulas for quick revision",
+    "- shortQA: 3 short exam questions (2-3 marks) with crisp answers",
+    "- longQA: 1-2 essay/analytical exam questions (10 marks) with structured answer outline"
+  ].filter(Boolean).join("\n");
+  const cacheKey = buildCacheKey("topic-answer", [
+    input.programmeName,
+    input.subjectCode,
+    input.unitNumber,
+    input.topicTitle,
+    input.question || ""
+  ]);
+  const cached = getCachedValue(cacheKey);
+  if (cached) {
+    return { ...cached, elapsedMs: 0 };
   }
-  const groqKey = getGroqKey();
-  if (groqKey) {
-    try {
-      const raw = await callOpenAICompatible(
-        "https://api.groq.com/openai/v1/chat/completions",
-        groqKey,
-        GROQ_MODEL,
-        TOPIC_ANSWER_SYSTEM_PROMPT,
-        prompt
-      );
-      return normalize(safeJsonParse(raw), "groq");
-    } catch (err) {
-      errors.push(`Groq: ${err instanceof Error ? err.message : String(err)}`);
-    }
+  const inflight = inflightRequests.get(cacheKey);
+  if (inflight) {
+    return await inflight;
   }
-  const sambaKey = getSambaNovaKey();
-  if (sambaKey) {
-    try {
-      const raw = await callOpenAICompatible(
-        "https://api.sambanova.ai/v1/chat/completions",
-        sambaKey,
-        SAMBANOVA_MODEL,
-        TOPIC_ANSWER_SYSTEM_PROMPT,
-        prompt
-      );
-      return normalize(safeJsonParse(raw), "sambanova");
-    } catch (err) {
-      errors.push(`SambaNova: ${err instanceof Error ? err.message : String(err)}`);
-    }
+  const task = (async () => {
+    const result = await executeWithFailover({
+      operationLabel: "AI topic answer",
+      systemPrompt: TOPIC_ANSWER_SYSTEM_PROMPT,
+      userPrompt,
+      mode: mathHeavy ? "accurate" : "fast",
+      temperature: mathHeavy ? 0.05 : 0.25,
+      timeoutMs: mathHeavy ? 22e3 : 14e3,
+      maxTokens: mathHeavy ? 2e3 : 1350,
+      validate: normalizeTopicAnswer
+    });
+    const payload = {
+      ...result.data,
+      providerUsed: result.providerUsed,
+      failoverUsed: result.failoverUsed,
+      elapsedMs: result.elapsedMs
+    };
+    setCachedValue(cacheKey, payload);
+    return payload;
+  })();
+  inflightRequests.set(cacheKey, task);
+  try {
+    return await task;
+  } finally {
+    inflightRequests.delete(cacheKey);
   }
-  throw new Error(
-    errors.length > 0 ? `AI topic answer failed. ${errors.join(" | ")}` : "No AI provider is configured on the server."
-  );
 }
 
 // server.ts
@@ -932,13 +863,16 @@ function validatePdfMagicBytes(buffer) {
   if (buffer.length < 5) return false;
   return buffer.subarray(0, 5).toString("ascii") === "%PDF-";
 }
-app.get("/api/health", (_req, res) => {
+app.get("/api/health", async (req, res) => {
   const aiStatus = getAIProviderStatus();
+  const includeProbe = req.query.probe === "1" || req.query.probe === "true";
+  const liveProbe = includeProbe ? await probeLiveProviders().catch(() => void 0) : void 0;
   res.json({
     ok: true,
     service: "ALL ONE Backend API",
     firebaseProjectId: firebase_applet_config_default.projectId,
     aiProviders: aiStatus,
+    ...liveProbe ? { liveProbe } : {},
     timestamp: (/* @__PURE__ */ new Date()).toISOString()
   });
 });

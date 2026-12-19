@@ -528,9 +528,16 @@ function AppShell() {
         activeSection={activeSection}
         activeProgramme={activeProgramme}
         searchQuery={searchQuery}
+        allSubjects={allSubjects}
+        allBranches={allBranches}
         notifications={notifications}
         onNavigate={handleNavigate}
         onSearchChange={setSearchQuery}
+        onOpenSubject={(subj) => {
+          setActiveProgramme(subj.programmeId);
+          setActiveSection('subjects');
+          handleOpenSubject(subj);
+        }}
         onLogout={handleLogout}
         onReplayIntro={() => setShowWelcome(true)}
       >
@@ -578,8 +585,16 @@ function AppShell() {
           bookmarks={bookmarks}
           progress={progress}
           allSubjects={allSubjects}
+          allBranches={allBranches}
+          searchQuery={searchQuery}
+          onSearchChange={setSearchQuery}
           onSelectProgramme={handleProgrammeChange}
           onOpenSubject={handleOpenSubjectById}
+          onOpenSubjectObj={(subj) => {
+            setActiveProgramme(subj.programmeId);
+            setActiveSection('subjects');
+            handleOpenSubject(subj);
+          }}
           onNavigate={handleNavigate}
         />
       )}
@@ -621,13 +636,19 @@ function AppShell() {
             searchQuery={searchQuery}
             branches={activeProgramme === 'btech' ? btechBranches : degreeBranches}
             subjects={activeProgramme === 'btech' ? btechSubjects : degreeSubjects}
+            allSubjects={allSubjects}
+            allBranches={allBranches}
             bookmarks={bookmarks}
             progress={progress}
             loading={catalogLoading}
             onProgrammeChange={(next) => handleProgrammeChange(next, false)}
             onBranchChange={handleBranchChange}
             onSemesterChange={setSelectedSemester}
-            onOpenSubject={handleOpenSubject}
+            onSearchChange={setSearchQuery}
+            onOpenSubject={(subj) => {
+              setActiveProgramme(subj.programmeId);
+              handleOpenSubject(subj);
+            }}
             onToggleBookmark={handleToggleBookmark}
           />
         )

@@ -1,7 +1,9 @@
 import { ArrowRight, Bookmark, BookOpen, CheckCircle2, GraduationCap } from 'lucide-react';
 import { BrandLogo } from './BrandLogo';
+import { SubjectSearchBar } from './SubjectSearchBar';
 import type {
   Bookmark as BookmarkType,
+  Branch,
   NavSection,
   Programme,
   ProgrammeId,
@@ -21,8 +23,12 @@ interface DashboardHomeProps {
   bookmarks: BookmarkType[];
   progress: TopicProgress[];
   allSubjects: Subject[];
+  allBranches: Branch[];
+  searchQuery: string;
+  onSearchChange: (q: string) => void;
   onSelectProgramme: (programmeId: ProgrammeId, goToSubjects?: boolean) => void;
   onOpenSubject: (subjectId: string, programmeId: ProgrammeId) => void;
+  onOpenSubjectObj: (subject: Subject) => void;
   onNavigate: (section: NavSection) => void;
 }
 
@@ -37,8 +43,12 @@ export function DashboardHome({
   bookmarks,
   progress,
   allSubjects,
+  allBranches,
+  searchQuery,
+  onSearchChange,
   onSelectProgramme,
   onOpenSubject,
+  onOpenSubjectObj,
   onNavigate,
 }: DashboardHomeProps) {
   const completedCount = progress.filter((p) => p.completed).length;
@@ -48,9 +58,9 @@ export function DashboardHome({
 
   return (
     <div className="space-y-8">
-      {/* Welcome Banner */}
+      {/* Welcome Banner with Quick Instant Subject Search */}
       <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-sm p-6 sm:p-8 flex flex-col sm:flex-row sm:items-center justify-between gap-6">
-        <div className="max-w-2xl">
+        <div className="flex-1 max-w-2xl">
           <p className="text-sm font-medium text-blue-600 dark:text-blue-400">
             Academic Dashboard
           </p>
@@ -58,9 +68,22 @@ export function DashboardHome({
             Welcome back, {profile.displayName}
           </h1>
           <p className="mt-2 text-sm sm:text-base text-slate-600 dark:text-slate-400">
-            Choose your academic programme below to explore branch-specific subjects, syllabus units, important questions, and study materials.
+            Search any subject name below to jump straight into its units and AI Tutor, or choose your academic programme.
           </p>
-          <div className="mt-5 flex flex-wrap gap-3">
+          <div className="mt-5 max-w-xl">
+            <SubjectSearchBar
+              id="home-subject-search"
+              size="large"
+              subjects={allSubjects}
+              branches={allBranches}
+              activeProgramme={activeProgramme}
+              value={searchQuery}
+              onChange={onSearchChange}
+              onSelectSubject={onOpenSubjectObj}
+              placeholder="Search subject name or code (e.g., Data Structures, M1, OS)..."
+            />
+          </div>
+          <div className="mt-4 flex flex-wrap gap-3">
             <button
               type="button"
               onClick={() => onNavigate('subjects')}

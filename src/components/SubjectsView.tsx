@@ -1,10 +1,11 @@
 import { Bookmark, BookmarkCheck, BookOpen, ArrowRight, Info } from 'lucide-react';
+import { SubjectSearchBar } from './SubjectSearchBar';
 import {
   filterBranchesByProgramme,
-  filterSubjectsStrict,
   getSemesterLabel,
   getSemestersForProgramme,
 } from '../utils/academicLogic';
+import { searchSubjectsInstant } from '../utils/subjectSearch';
 import type { Bookmark as BookmarkType, Branch, ProgrammeId, Subject, TopicProgress } from '../types/academic';
 
 interface SubjectsViewProps {
@@ -14,12 +15,15 @@ interface SubjectsViewProps {
   searchQuery: string;
   branches: Branch[];
   subjects: Subject[];
+  allSubjects: Subject[];
+  allBranches: Branch[];
   bookmarks: BookmarkType[];
   progress: TopicProgress[];
   loading: boolean;
   onProgrammeChange: (programmeId: ProgrammeId) => void;
   onBranchChange: (branchId: string) => void;
   onSemesterChange: (sem: number | 'all') => void;
+  onSearchChange: (q: string) => void;
   onOpenSubject: (subject: Subject) => void;
   onToggleBookmark: (subject: Subject) => void;
 }
@@ -31,25 +35,39 @@ export function SubjectsView({
   searchQuery,
   branches,
   subjects,
+  allSubjects,
+  allBranches,
   bookmarks,
   progress,
   loading,
   onProgrammeChange,
   onBranchChange,
   onSemesterChange,
+  onSearchChange,
   onOpenSubject,
   onToggleBookmark,
 }: SubjectsViewProps) {
   const programmeBranches = filterBranchesByProgramme(branches, activeProgramme);
   const semesters = getSemestersForProgramme(activeProgramme);
-  const filteredSubjects = filterSubjectsStrict(
-    subjects,
-    activeProgramme,
-    selectedBranchId,
-    selectedSemester,
-    searchQuery,
-    true
-  );
+
+  // When searching by name, automatically search across all branches & semesters in the programme
+  // unless a match exists strictly inside the active filter — no dead ends!
+  const trimmedSearch = searchQuery.trim();
+  const baseSubjects = subjects.filter((s) => {
+    if (s.programmeId !== activeProgramme) return false;
+    if (s.publicationStatus && s.publicationStatus !== 'published') return false;
+    if (!trimmedSearch && selectedBranchId && s.branchId !== selectedBranchId) return false;
+    if (!trimmedSearch && selectedSemester !== 'all' && s.semester !== selectedSemester) return false;
+    return true;
+  });
+
+  const filteredSubjects = trimmedSearch
+    ? searchSubjectsInstant(baseSubjects, programmeBranches, trimmedSearch, {
+        activeProgramme,
+        limit: 200,
+        includeOtherProgramme: false,
+      }).map((m) => m.subject)
+    : baseSubjects;
   const hasSampleData = filteredSubjects.some((s) => s.dataStatus === 'sample');
 
   return (
@@ -101,62 +119,84 @@ export function SubjectsView({
         </div>
       </div>
 
-      {/* Filters Bar */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 shadow-sm grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+      {/* Filters & Instant Search Bar */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 shadow-sm space-y-4">
         <div>
           <label
-            htmlFor="branch-select"
+            htmlFor="subjects-page-search"
             className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5"
           >
-            {activeProgramme === 'btech' ? 'B.Tech Branch' : 'Degree Branch / Stream'}
+            Quick Search Any Subject
           </label>
-          <select
-            id="branch-select"
-            value={selectedBranchId}
-            onChange={(e) => onBranchChange(e.target.value)}
-            className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2.5 text-sm text-slate-900 dark:text-slate-100 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
-          >
-            <option value="">All {activeProgramme === 'btech' ? 'B.Tech' : 'Degree'} Branches</option>
-            {programmeBranches.map((branch) => (
-              <option key={branch.branchId} value={branch.branchId}>
-                {branch.name} ({branch.code})
-              </option>
-            ))}
-          </select>
+          <SubjectSearchBar
+            id="subjects-page-search"
+            size="large"
+            subjects={allSubjects}
+            branches={allBranches}
+            activeProgramme={activeProgramme}
+            value={searchQuery}
+            onChange={onSearchChange}
+            onSelectSubject={onOpenSubject}
+            placeholder="Start typing a subject name, code, or short form (e.g., Data Structures, OS, DBMS, M1)..."
+          />
         </div>
 
-        <div>
-          <label
-            htmlFor="semester-select"
-            className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5"
-          >
-            Year & Semester
-          </label>
-          <select
-            id="semester-select"
-            value={selectedSemester === 'all' ? 'all' : String(selectedSemester)}
-            onChange={(e) =>
-              onSemesterChange(e.target.value === 'all' ? 'all' : Number(e.target.value))
-            }
-            className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2.5 text-sm text-slate-900 dark:text-slate-100 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
-          >
-            <option value="all">
-              All Semesters ({activeProgramme === 'btech' ? 'I–VIII' : 'I–VI'})
-            </option>
-            {semesters.map((sem) => (
-              <option key={sem} value={String(sem)}>
-                {getSemesterLabel(sem, activeProgramme)}
-              </option>
-            ))}
-          </select>
-        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+          <div>
+            <label
+              htmlFor="branch-select"
+              className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5"
+            >
+              {activeProgramme === 'btech' ? 'B.Tech Branch' : 'Degree Branch / Stream'}
+            </label>
+            <select
+              id="branch-select"
+              value={selectedBranchId}
+              onChange={(e) => onBranchChange(e.target.value)}
+              className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2.5 text-sm text-slate-900 dark:text-slate-100 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+            >
+              <option value="">All {activeProgramme === 'btech' ? 'B.Tech' : 'Degree'} Branches</option>
+              {programmeBranches.map((branch) => (
+                <option key={branch.branchId} value={branch.branchId}>
+                  {branch.name} ({branch.code})
+                </option>
+              ))}
+            </select>
+          </div>
 
-        <div className="flex flex-col justify-end">
-          <p className="text-sm text-slate-600 dark:text-slate-400 tabular-nums py-2.5">
-            Showing <strong className="text-slate-900 dark:text-slate-100">{filteredSubjects.length}</strong>{' '}
-            {filteredSubjects.length === 1 ? 'subject' : 'subjects'}
-            {searchQuery.trim() ? ` matching “${searchQuery.trim()}”` : ''}
-          </p>
+          <div>
+            <label
+              htmlFor="semester-select"
+              className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5"
+            >
+              Year & Semester
+            </label>
+            <select
+              id="semester-select"
+              value={selectedSemester === 'all' ? 'all' : String(selectedSemester)}
+              onChange={(e) =>
+                onSemesterChange(e.target.value === 'all' ? 'all' : Number(e.target.value))
+              }
+              className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2.5 text-sm text-slate-900 dark:text-slate-100 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+            >
+              <option value="all">
+                All Semesters ({activeProgramme === 'btech' ? 'I–VIII' : 'I–VI'})
+              </option>
+              {semesters.map((sem) => (
+                <option key={sem} value={String(sem)}>
+                  {getSemesterLabel(sem, activeProgramme)}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="flex flex-col justify-end">
+            <p className="text-sm text-slate-600 dark:text-slate-400 tabular-nums py-2.5">
+              Showing <strong className="text-slate-900 dark:text-slate-100">{filteredSubjects.length}</strong>{' '}
+              {filteredSubjects.length === 1 ? 'subject' : 'subjects'}
+              {trimmedSearch ? ` matching “${trimmedSearch}” across all branches & semesters` : ''}
+            </p>
+          </div>
         </div>
       </div>
 
