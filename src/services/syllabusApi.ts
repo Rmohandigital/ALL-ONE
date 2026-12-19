@@ -1,0 +1,253 @@
+import { auth } from '../firebase/config';
+import type {
+  AIProviderStatus,
+  ProgrammeId,
+  SyllabusExtractionResult,
+  AIProviderId,
+  QuestionDifficulty,
+} from '../types/academic';
+
+async function getAuthHeader(): Promise<Record<string, string>> {
+  const user = auth.currentUser;
+  if (!user) {
+    throw new Error('You must be signed in as the Owner to call the AI backend.');
+  }
+  const token = await user.getIdToken();
+  return { Authorization: `Bearer ${token}` };
+}
+
+export async function fetchAIProviderStatus(): Promise<AIProviderStatus> {
+  try {
+    const res = await fetch('/api/health');
+    if (!res.ok) {
+      throw new Error(`Status check returned HTTP ${res.status}`);
+    }
+    const data = (await res.json()) as { aiProviders?: AIProviderStatus };
+    return (
+      data.aiProviders || {
+        gemini: false,
+        groq: false,
+        sambanova: false,
+        primaryProvider: 'none',
+        statusMessage: 'Unable to determine AI provider status.',
+      }
+    );
+  } catch (err) {
+    return {
+      gemini: false,
+      groq: false,
+      sambanova: false,
+      primaryProvider: 'none',
+      statusMessage: err instanceof Error ? err.message : 'Backend API unreachable.',
+    };
+  }
+}
+
+export async function extractSyllabusWithAI(params: {
+  file: File;
+  programmeId: ProgrammeId;
+  university: string;
+  regulation: string;
+  branchName: string;
+  semester: number;
+  academicYear: number;
+}): Promise<{ contentHash: string; fileSizeBytes: number; extraction: SyllabusExtractionResult }> {
+  const headers = await getAuthHeader();
+  const formData = new FormData();
+  formData.append('pdf', params.file);
+  formData.append('programmeId', params.programmeId);
+  formData.append('university', params.university);
+  formData.append('regulation', params.regulation);
+  formData.append('branchName', params.branchName);
+  formData.append('semester', String(params.semester));
+  formData.append('academicYear', String(params.academicYear));
+
+  const res = await fetch('/api/syllabus/extract', {
+    method: 'POST',
+    headers,
+    body: formData,
+  });
+
+  const payload = (await res.json().catch(() => ({}))) as {
+    error?: string;
+    contentHash?: string;
+    fileSizeBytes?: number;
+    extraction?: SyllabusExtractionResult;
+  };
+
+  if (!res.ok || !payload.extraction) {
+    throw new Error(payload.error || `AI extraction failed (HTTP ${res.status}).`);
+  }
+
+  return {
+    contentHash: payload.contentHash || '',
+    fileSizeBytes: payload.fileSizeBytes || params.file.size,
+    extraction: payload.extraction,
+  };
+}
+
+export interface GeneratedStudyMaterialResponse {
+  simpleExplanation: string;
+  detailedExplanation: string;
+  importantExamTopics: string[];
+  revisionNotes: string;
+  shortAnswerQuestions: { question: string; answer: string; marks: number }[];
+  longAnswerQuestions: { question: string; answerOutline: string; marks: number }[];
+  practiceQuestions: { question: string; hint: string; difficulty: QuestionDifficulty }[];
+  providerUsed: AIProviderId;
+  elapsedMs?: number;
+}
+
+export async function generateUnitStudyContentWithAI(input: {
+  programmeName: string;
+  subjectName: string;
+  subjectCode: string;
+  regulation: string;
+  unitNumber: number;
+  unitTitle: string;
+  syllabusSummary: string;
+  topics: { title: string; content: string; subtopics?: string[] }[];
+}): Promise<GeneratedStudyMaterialResponse> {
+  const authHeaders = await getAuthHeader();
+  const res = await fetch('/api/syllabus/generate-study-content', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...authHeaders,
+    },
+    body: JSON.stringify(input),
+  });
+
+  const payload = (await res.json().catch(() => ({}))) as {
+    error?: string;
+    generated?: GeneratedStudyMaterialResponse;
+  };
+
+  if (!res.ok || !payload.generated) {
+    throw new Error(payload.error || `AI study content generation failed (HTTP ${res.status}).`);
+  }
+
+  return payload.generated;
+}
+
+export interface TopicAnswerResponse {
+  directAnswer: string;
+  simpleExplanation: string;
+  detailedAnswer: string;
+  keyPoints: string[];
+  shortQA: { question: string; answer: string; marks: number }[];
+  longQA: { question: string; answerOutline: string; marks: number }[];
+  providerUsed: AIProviderId;
+  elapsedMs?: number;
+}
+
+const TOPIC_CACHE_PREFIX = 'allone_topic_ai_v1:';
+const UNIT_CACHE_PREFIX = 'allone_unit_ai_v1:';
+
+export function getCachedTopicAnswer(topicId: string): TopicAnswerResponse | null {
+  try {
+    const raw = localStorage.getItem(`${TOPIC_CACHE_PREFIX}${topicId}`);
+    return raw ? (JSON.parse(raw) as TopicAnswerResponse) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function getCachedUnitGuide(unitId: string): GeneratedStudyMaterialResponse | null {
+  try {
+    const raw = localStorage.getItem(`${UNIT_CACHE_PREFIX}${unitId}`);
+    return raw ? (JSON.parse(raw) as GeneratedStudyMaterialResponse) : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function askAITopicAnswer(input: {
+  topicId: string;
+  programmeName: string;
+  subjectName: string;
+  subjectCode: string;
+  unitNumber: number;
+  unitTitle: string;
+  topicTitle: string;
+  topicContent: string;
+  subtopics?: string[];
+  question?: string;
+}): Promise<TopicAnswerResponse> {
+  const isCustomQuestion = Boolean(input.question && input.question.trim());
+  if (!isCustomQuestion) {
+    const cached = getCachedTopicAnswer(input.topicId);
+    if (cached) return { ...cached, elapsedMs: 0 };
+  }
+
+  const authHeaders = await getAuthHeader();
+  const res = await fetch('/api/ai/topic-answer', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...authHeaders,
+    },
+    body: JSON.stringify(input),
+  });
+
+  const payload = (await res.json().catch(() => ({}))) as {
+    error?: string;
+    answer?: TopicAnswerResponse;
+  };
+
+  if (!res.ok || !payload.answer) {
+    throw new Error(payload.error || `AI answer request failed (HTTP ${res.status}).`);
+  }
+
+  if (!isCustomQuestion) {
+    try {
+      localStorage.setItem(`${TOPIC_CACHE_PREFIX}${input.topicId}`, JSON.stringify(payload.answer));
+    } catch {
+      // Cache quota exceeded — safe to skip
+    }
+  }
+
+  return payload.answer;
+}
+
+export async function generateUnitGuideForStudent(input: {
+  unitId: string;
+  programmeName: string;
+  subjectName: string;
+  subjectCode: string;
+  regulation: string;
+  unitNumber: number;
+  unitTitle: string;
+  syllabusSummary: string;
+  topics: { title: string; content: string; subtopics?: string[] }[];
+}): Promise<GeneratedStudyMaterialResponse> {
+  const cached = getCachedUnitGuide(input.unitId);
+  if (cached) return { ...cached, elapsedMs: 0 };
+
+  const authHeaders = await getAuthHeader();
+  const res = await fetch('/api/ai/unit-guide', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...authHeaders,
+    },
+    body: JSON.stringify(input),
+  });
+
+  const payload = (await res.json().catch(() => ({}))) as {
+    error?: string;
+    generated?: GeneratedStudyMaterialResponse;
+  };
+
+  if (!res.ok || !payload.generated) {
+    throw new Error(payload.error || `AI unit guide generation failed (HTTP ${res.status}).`);
+  }
+
+  try {
+    localStorage.setItem(`${UNIT_CACHE_PREFIX}${input.unitId}`, JSON.stringify(payload.generated));
+  } catch {
+    // Cache quota exceeded — safe to skip
+  }
+
+  return payload.generated;
+}

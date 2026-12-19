@@ -1,0 +1,844 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ------------------------------------------------------------------
+    // Reusable Hardened Global Helpers
+    // ------------------------------------------------------------------
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidOptionalString(val, maxLen) {
+      return val is string && val.size() <= maxLen;
+    }
+
+    function isValidNonEmptyString(val, maxLen) {
+      return val is string && val.size() >= 1 && val.size() <= maxLen;
+    }
+
+    function isValidProgrammeId(val) {
+      return val is string && (val == 'btech' || val == 'degree');
+    }
+
+    function isValidPublicationStatus(val) {
+      return val is string && (val == 'draft' || val == 'published' || val == 'syllabus_pending' || val == 'archived');
+    }
+
+    function isValidSourceType(val) {
+      return val is string && (val == 'syllabus' || val == 'official_paper' || val == 'ai_generated');
+    }
+
+    function isValidAIProvider(val) {
+      return val is string && (val == 'gemini' || val == 'groq' || val == 'sambanova' || val == 'none');
+    }
+
+    function isValidSyllabusStatus(val) {
+      return val is string && (
+        val == 'uploaded' ||
+        val == 'queued' ||
+        val == 'reading_pdf' ||
+        val == 'extracting_subjects' ||
+        val == 'extracting_units' ||
+        val == 'extracting_topics' ||
+        val == 'validating' ||
+        val == 'awaiting_publication' ||
+        val == 'published' ||
+        val == 'failed'
+      );
+    }
+
+    function isEmailVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isBootstrappedOwner() {
+      return isEmailVerified()
+        && request.auth.token.email is string
+        && request.auth.token.email.lower() == 'rmohankiran74@gmail.com';
+    }
+
+    function isSelf(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function userDocExists(uid) {
+      return exists(/databases/$(database)/documents/users/$(uid));
+    }
+
+    function getUserDoc(uid) {
+      return get(/databases/$(database)/documents/users/$(uid)).data;
+    }
+
+    function isActiveUser() {
+      return isSignedIn()
+        && userDocExists(request.auth.uid)
+        && getUserDoc(request.auth.uid).isActive == true;
+    }
+
+    function isOwner() {
+      return isBootstrappedOwner() || (
+        isEmailVerified()
+        && userDocExists(request.auth.uid)
+        && (getUserDoc(request.auth.uid).role == 'Owner' || getUserDoc(request.auth.uid).role == 'owner')
+        && getUserDoc(request.auth.uid).isActive == true
+      );
+    }
+
+    // ------------------------------------------------------------------
+    // Entity Validation Blueprints (called on BOTH create & update)
+    // ------------------------------------------------------------------
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'email', 'photoURL', 'role', 'isActive', 'theme', 'createdAt', 'lastLogin'])
+        && data.keys().hasOnly(['uid', 'displayName', 'email', 'photoURL', 'role', 'isActive', 'theme', 'preferredProgramme', 'preferredBranchId', 'createdAt', 'lastLogin', 'updatedAt'])
+        && isValidId(data.uid)
+        && isValidNonEmptyString(data.displayName, 100)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
+        && isValidOptionalString(data.photoURL, 2000)
+        && data.role is string && (data.role == 'Owner' || data.role == 'owner' || data.role == 'Student')
+        && data.isActive is bool
+        && data.theme is string && (data.theme == 'light' || data.theme == 'dark' || data.theme == 'system')
+        && (!('preferredProgramme' in data) || (data.preferredProgramme is string && (data.preferredProgramme == '' || data.preferredProgramme == 'btech' || data.preferredProgramme == 'degree')))
+        && (!('preferredBranchId' in data) || isValidOptionalString(data.preferredBranchId, 128))
+        && data.createdAt is timestamp
+        && data.lastLogin is timestamp
+        && (!('updatedAt' in data) || data.updatedAt is timestamp);
+    }
+
+    function isValidBookmark(data, uid, bookmarkId) {
+      return data.keys().hasAll(['bookmarkId', 'userId', 'subjectId', 'subjectName', 'subjectCode', 'programmeId', 'branchId', 'semester', 'createdAt'])
+        && data.keys().hasOnly(['bookmarkId', 'userId', 'subjectId', 'subjectName', 'subjectCode', 'programmeId', 'branchId', 'semester', 'createdAt'])
+        && isValidId(data.bookmarkId) && data.bookmarkId == bookmarkId
+        && isValidId(data.userId) && data.userId == uid
+        && isValidId(data.subjectId)
+        && isValidNonEmptyString(data.subjectName, 160)
+        && isValidNonEmptyString(data.subjectCode, 40)
+        && isValidProgrammeId(data.programmeId)
+        && isValidId(data.branchId)
+        && data.semester is number && data.semester >= 1 && data.semester <= 8
+        && data.createdAt is timestamp;
+    }
+
+    function isValidProgress(data, uid, progressId) {
+      return data.keys().hasAll(['progressId', 'userId', 'programmeId', 'branchId', 'subjectId', 'unitId', 'topicId', 'completed', 'updatedAt'])
+        && data.keys().hasOnly(['progressId', 'userId', 'programmeId', 'branchId', 'subjectId', 'unitId', 'topicId', 'completed', 'updatedAt'])
+        && isValidId(data.progressId) && data.progressId == progressId
+        && isValidId(data.userId) && data.userId == uid
+        && isValidProgrammeId(data.programmeId)
+        && isValidId(data.branchId)
+        && isValidId(data.subjectId)
+        && isValidId(data.unitId)
+        && isValidId(data.topicId)
+        && data.completed is bool
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidProgramme(data, programmeId) {
+      return data.keys().hasAll(['programmeId', 'name', 'code', 'university', 'regulation', 'durationYears', 'totalSemesters', 'description', 'isSampleData', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['programmeId', 'name', 'code', 'university', 'regulation', 'durationYears', 'totalSemesters', 'description', 'isSampleData', 'createdAt', 'updatedAt'])
+        && isValidProgrammeId(data.programmeId) && data.programmeId == programmeId
+        && isValidNonEmptyString(data.name, 120)
+        && data.code is string && (data.code == 'BTECH' || data.code == 'DEGREE')
+        && isValidNonEmptyString(data.university, 160)
+        && isValidOptionalString(data.regulation, 60)
+        && data.durationYears is number && data.durationYears >= 1 && data.durationYears <= 6
+        && data.totalSemesters is number && data.totalSemesters >= 1 && data.totalSemesters <= 12
+        && isValidOptionalString(data.description, 1000)
+        && data.isSampleData is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidBranch(data, branchId) {
+      return data.keys().hasAll(['branchId', 'programmeId', 'name', 'code', 'durationYears', 'totalSemesters', 'description', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['branchId', 'programmeId', 'name', 'code', 'durationYears', 'totalSemesters', 'description', 'createdAt', 'updatedAt'])
+        && isValidId(data.branchId) && data.branchId == branchId
+        && isValidProgrammeId(data.programmeId)
+        && isValidNonEmptyString(data.name, 140)
+        && isValidNonEmptyString(data.code, 30)
+        && data.durationYears is number && data.durationYears >= 1 && data.durationYears <= 6
+        && data.totalSemesters is number && data.totalSemesters >= 1 && data.totalSemesters <= 12
+        && isValidOptionalString(data.description, 600)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCurriculum(data, curriculumId) {
+      return data.keys().hasAll(['curriculumId', 'programmeId', 'branchId', 'university', 'regulation', 'academicYear', 'semester', 'semesterLabel', 'status', 'subjectCount', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['curriculumId', 'programmeId', 'branchId', 'university', 'regulation', 'academicYear', 'semester', 'semesterLabel', 'status', 'syllabusId', 'subjectCount', 'createdAt', 'updatedAt'])
+        && isValidId(data.curriculumId) && data.curriculumId == curriculumId
+        && isValidProgrammeId(data.programmeId)
+        && isValidId(data.branchId)
+        && isValidNonEmptyString(data.university, 160)
+        && isValidNonEmptyString(data.regulation, 60)
+        && data.academicYear is number && data.academicYear >= 1 && data.academicYear <= 6
+        && data.semester is number && data.semester >= 1 && data.semester <= 8
+        && isValidNonEmptyString(data.semesterLabel, 40)
+        && data.status is string && (data.status == 'syllabus_pending' || data.status == 'draft' || data.status == 'published')
+        && (!('syllabusId' in data) || isValidOptionalString(data.syllabusId, 128))
+        && data.subjectCount is number && data.subjectCount >= 0 && data.subjectCount <= 200
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSyllabus(data, syllabusId) {
+      return data.keys().hasAll(['syllabusId', 'title', 'fileName', 'fileSizeBytes', 'mimeType', 'contentHash', 'programmeId', 'branchId', 'university', 'regulation', 'academicYear', 'semester', 'pdfUrl', 'storagePath', 'status', 'aiProvider', 'pageCount', 'extractedSubjectCount', 'extractedUnitCount', 'extractedTopicCount', 'extractionSummary', 'extractedDraftJson', 'warnings', 'errorMessage', 'uploadedBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['syllabusId', 'title', 'fileName', 'fileSizeBytes', 'mimeType', 'contentHash', 'programmeId', 'branchId', 'university', 'regulation', 'academicYear', 'semester', 'pdfUrl', 'storagePath', 'status', 'aiProvider', 'pageCount', 'extractedSubjectCount', 'extractedUnitCount', 'extractedTopicCount', 'extractionSummary', 'extractedDraftJson', 'warnings', 'errorMessage', 'uploadedBy', 'publishedAt', 'createdAt', 'updatedAt'])
+        && isValidId(data.syllabusId) && data.syllabusId == syllabusId
+        && isValidNonEmptyString(data.title, 200)
+        && isValidNonEmptyString(data.fileName, 220)
+        && data.fileSizeBytes is number && data.fileSizeBytes >= 0 && data.fileSizeBytes <= 26214400
+        && isValidNonEmptyString(data.mimeType, 80)
+        && isValidOptionalString(data.contentHash, 128)
+        && isValidProgrammeId(data.programmeId)
+        && isValidId(data.branchId)
+        && isValidOptionalString(data.university, 160)
+        && isValidOptionalString(data.regulation, 60)
+        && data.academicYear is number && data.academicYear >= 1 && data.academicYear <= 6
+        && data.semester is number && data.semester >= 1 && data.semester <= 8
+        && isValidOptionalString(data.pdfUrl, 2000)
+        && isValidOptionalString(data.storagePath, 500)
+        && isValidSyllabusStatus(data.status)
+        && isValidAIProvider(data.aiProvider)
+        && data.pageCount is number && data.pageCount >= 0 && data.pageCount <= 2000
+        && data.extractedSubjectCount is number && data.extractedSubjectCount >= 0 && data.extractedSubjectCount <= 200
+        && data.extractedUnitCount is number && data.extractedUnitCount >= 0 && data.extractedUnitCount <= 2000
+        && data.extractedTopicCount is number && data.extractedTopicCount >= 0 && data.extractedTopicCount <= 10000
+        && isValidOptionalString(data.extractionSummary, 1500)
+        && isValidOptionalString(data.extractedDraftJson, 700000)
+        && data.warnings is list && data.warnings.size() <= 40
+        && isValidOptionalString(data.errorMessage, 2000)
+        && isValidId(data.uploadedBy)
+        && (!('publishedAt' in data) || data.publishedAt == null || data.publishedAt is timestamp)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSubject(data, subjectId) {
+      return data.keys().hasAll(['subjectId', 'programmeId', 'branchId', 'semester', 'semesterLabel', 'name', 'code', 'regulation', 'credits', 'description', 'dataStatus', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['subjectId', 'programmeId', 'branchId', 'university', 'academicYear', 'semester', 'semesterLabel', 'name', 'code', 'regulation', 'credits', 'description', 'dataStatus', 'syllabusId', 'sourceDocument', 'publicationStatus', 'createdAt', 'updatedAt'])
+        && isValidId(data.subjectId) && data.subjectId == subjectId
+        && isValidProgrammeId(data.programmeId)
+        && isValidId(data.branchId)
+        && (!('university' in data) || isValidOptionalString(data.university, 160))
+        && (!('academicYear' in data) || (data.academicYear is number && data.academicYear >= 1 && data.academicYear <= 6))
+        && data.semester is number && data.semester >= 1 && data.semester <= 8
+        && isValidNonEmptyString(data.semesterLabel, 40)
+        && isValidNonEmptyString(data.name, 180)
+        && isValidNonEmptyString(data.code, 40)
+        && isValidNonEmptyString(data.regulation, 40)
+        && data.credits is number && data.credits >= 0 && data.credits <= 20
+        && isValidOptionalString(data.description, 1500)
+        && data.dataStatus is string && (data.dataStatus == 'verified' || data.dataStatus == 'sample' || data.dataStatus == 'syllabus_pending')
+        && (!('syllabusId' in data) || isValidOptionalString(data.syllabusId, 128))
+        && (!('sourceDocument' in data) || isValidOptionalString(data.sourceDocument, 240))
+        && (!('publicationStatus' in data) || isValidPublicationStatus(data.publicationStatus))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUnit(data, subjectId, unitId) {
+      return data.keys().hasAll(['unitId', 'subjectId', 'programmeId', 'unitNumber', 'title', 'syllabusSummary', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['unitId', 'subjectId', 'programmeId', 'unitNumber', 'title', 'syllabusSummary', 'learningObjectives', 'sourcePage', 'publicationStatus', 'createdAt', 'updatedAt'])
+        && isValidId(data.unitId) && data.unitId == unitId
+        && isValidId(data.subjectId) && data.subjectId == subjectId
+        && isValidProgrammeId(data.programmeId)
+        && data.unitNumber is number && data.unitNumber >= 1 && data.unitNumber <= 12
+        && isValidNonEmptyString(data.title, 200)
+        && isValidOptionalString(data.syllabusSummary, 3000)
+        && (!('learningObjectives' in data) || (data.learningObjectives is list && data.learningObjectives.size() <= 30))
+        && (!('sourcePage' in data) || isValidOptionalString(data.sourcePage, 60))
+        && (!('publicationStatus' in data) || isValidPublicationStatus(data.publicationStatus))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTopic(data, subjectId, unitId, topicId) {
+      return data.keys().hasAll(['topicId', 'subjectId', 'unitId', 'programmeId', 'title', 'content', 'isImportant', 'orderIndex', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['topicId', 'subjectId', 'unitId', 'programmeId', 'title', 'content', 'subtopics', 'isImportant', 'needsReview', 'sourceType', 'publicationStatus', 'orderIndex', 'createdAt', 'updatedAt'])
+        && isValidId(data.topicId) && data.topicId == topicId
+        && isValidId(data.subjectId) && data.subjectId == subjectId
+        && isValidId(data.unitId) && data.unitId == unitId
+        && isValidProgrammeId(data.programmeId)
+        && isValidNonEmptyString(data.title, 220)
+        && isValidOptionalString(data.content, 6000)
+        && (!('subtopics' in data) || (data.subtopics is list && data.subtopics.size() <= 50))
+        && data.isImportant is bool
+        && (!('needsReview' in data) || data.needsReview is bool)
+        && (!('sourceType' in data) || isValidSourceType(data.sourceType))
+        && (!('publicationStatus' in data) || isValidPublicationStatus(data.publicationStatus))
+        && data.orderIndex is number && data.orderIndex >= 0 && data.orderIndex <= 500
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStudyMaterial(data, materialId) {
+      return data.keys().hasAll(['materialId', 'programmeId', 'branchId', 'subjectId', 'title', 'description', 'materialType', 'url', 'storagePath', 'uploadedBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['materialId', 'programmeId', 'branchId', 'subjectId', 'unitId', 'title', 'description', 'materialType', 'url', 'storagePath', 'uploadedBy', 'sourceType', 'publicationStatus', 'createdAt', 'updatedAt'])
+        && isValidId(data.materialId) && data.materialId == materialId
+        && isValidProgrammeId(data.programmeId)
+        && isValidId(data.branchId)
+        && isValidId(data.subjectId)
+        && (!('unitId' in data) || isValidOptionalString(data.unitId, 128))
+        && isValidNonEmptyString(data.title, 200)
+        && isValidOptionalString(data.description, 1000)
+        && data.materialType is string && (data.materialType == 'pdf' || data.materialType == 'notes' || data.materialType == 'slides' || data.materialType == 'link' || data.materialType == 'video')
+        && isValidOptionalString(data.url, 2000)
+        && isValidOptionalString(data.storagePath, 500)
+        && isValidId(data.uploadedBy)
+        && (!('sourceType' in data) || isValidSourceType(data.sourceType))
+        && (!('publicationStatus' in data) || isValidPublicationStatus(data.publicationStatus))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidQuestionPaper(data, paperId) {
+      return data.keys().hasAll(['paperId', 'programmeId', 'branchId', 'subjectId', 'title', 'examYear', 'examType', 'url', 'storagePath', 'uploadedBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['paperId', 'programmeId', 'branchId', 'subjectId', 'title', 'examYear', 'examType', 'url', 'storagePath', 'uploadedBy', 'createdAt', 'updatedAt'])
+        && isValidId(data.paperId) && data.paperId == paperId
+        && isValidProgrammeId(data.programmeId)
+        && isValidId(data.branchId)
+        && isValidId(data.subjectId)
+        && isValidNonEmptyString(data.title, 200)
+        && data.examYear is string && data.examYear.size() >= 4 && data.examYear.size() <= 20
+        && data.examType is string && (data.examType == 'regular' || data.examType == 'supplementary' || data.examType == 'midterm' || data.examType == 'model')
+        && isValidOptionalString(data.url, 2000)
+        && isValidOptionalString(data.storagePath, 500)
+        && isValidId(data.uploadedBy)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidImportantQuestion(data, questionId) {
+      return data.keys().hasAll(['questionId', 'programmeId', 'branchId', 'subjectId', 'question', 'answerHint', 'marks', 'difficulty', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['questionId', 'programmeId', 'branchId', 'subjectId', 'unitId', 'question', 'answerHint', 'marks', 'difficulty', 'sourceType', 'publicationStatus', 'createdBy', 'createdAt', 'updatedAt'])
+        && isValidId(data.questionId) && data.questionId == questionId
+        && isValidProgrammeId(data.programmeId)
+        && isValidId(data.branchId)
+        && isValidId(data.subjectId)
+        && (!('unitId' in data) || isValidOptionalString(data.unitId, 128))
+        && data.question is string && data.question.size() >= 5 && data.question.size() <= 1500
+        && isValidOptionalString(data.answerHint, 3000)
+        && data.marks is number && data.marks >= 1 && data.marks <= 100
+        && data.difficulty is string && (data.difficulty == 'easy' || data.difficulty == 'medium' || data.difficulty == 'hard')
+        && (!('sourceType' in data) || isValidSourceType(data.sourceType))
+        && (!('publicationStatus' in data) || isValidPublicationStatus(data.publicationStatus))
+        && isValidId(data.createdBy)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidQuestionBankEntry(data, questionBankId) {
+      return data.keys().hasAll(['questionBankId', 'programmeId', 'branchId', 'subjectId', 'question', 'answerOutline', 'questionType', 'marks', 'difficulty', 'sourceType', 'publicationStatus', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['questionBankId', 'programmeId', 'branchId', 'subjectId', 'unitId', 'syllabusId', 'question', 'answerOutline', 'questionType', 'marks', 'difficulty', 'sourceType', 'publicationStatus', 'createdBy', 'createdAt', 'updatedAt'])
+        && isValidId(data.questionBankId) && data.questionBankId == questionBankId
+        && isValidProgrammeId(data.programmeId)
+        && isValidId(data.branchId)
+        && isValidId(data.subjectId)
+        && (!('unitId' in data) || isValidOptionalString(data.unitId, 128))
+        && (!('syllabusId' in data) || isValidOptionalString(data.syllabusId, 128))
+        && data.question is string && data.question.size() >= 5 && data.question.size() <= 1500
+        && isValidOptionalString(data.answerOutline, 4000)
+        && data.questionType is string && (data.questionType == 'short_answer' || data.questionType == 'long_answer' || data.questionType == 'practice' || data.questionType == 'syllabus_listed')
+        && data.marks is number && data.marks >= 1 && data.marks <= 100
+        && data.difficulty is string && (data.difficulty == 'easy' || data.difficulty == 'medium' || data.difficulty == 'hard')
+        && isValidSourceType(data.sourceType)
+        && isValidPublicationStatus(data.publicationStatus)
+        && isValidId(data.createdBy)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAIStudyContent(data, contentId) {
+      return data.keys().hasAll(['contentId', 'programmeId', 'branchId', 'subjectId', 'unitId', 'syllabusId', 'unitTitle', 'simpleExplanation', 'detailedExplanation', 'importantExamTopics', 'revisionNotes', 'shortAnswerQuestions', 'longAnswerQuestions', 'practiceQuestions', 'sourceType', 'aiProvider', 'publicationStatus', 'generatedBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['contentId', 'programmeId', 'branchId', 'subjectId', 'unitId', 'syllabusId', 'unitTitle', 'simpleExplanation', 'detailedExplanation', 'importantExamTopics', 'revisionNotes', 'shortAnswerQuestions', 'longAnswerQuestions', 'practiceQuestions', 'sourceType', 'aiProvider', 'publicationStatus', 'generatedBy', 'createdAt', 'updatedAt'])
+        && isValidId(data.contentId) && data.contentId == contentId
+        && isValidProgrammeId(data.programmeId)
+        && isValidId(data.branchId)
+        && isValidId(data.subjectId)
+        && isValidId(data.unitId)
+        && isValidOptionalString(data.syllabusId, 128)
+        && isValidNonEmptyString(data.unitTitle, 200)
+        && isValidOptionalString(data.simpleExplanation, 8000)
+        && isValidOptionalString(data.detailedExplanation, 14000)
+        && data.importantExamTopics is list && data.importantExamTopics.size() <= 30
+        && isValidOptionalString(data.revisionNotes, 10000)
+        && data.shortAnswerQuestions is list && data.shortAnswerQuestions.size() <= 20
+        && data.longAnswerQuestions is list && data.longAnswerQuestions.size() <= 15
+        && data.practiceQuestions is list && data.practiceQuestions.size() <= 20
+        && data.sourceType == 'ai_generated'
+        && isValidAIProvider(data.aiProvider)
+        && isValidPublicationStatus(data.publicationStatus)
+        && isValidId(data.generatedBy)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAuditLog(data, logId) {
+      return data.keys().hasAll(['logId', 'actorUid', 'actorEmail', 'action', 'targetType', 'targetId', 'summary', 'createdAt'])
+        && data.keys().hasOnly(['logId', 'actorUid', 'actorEmail', 'action', 'targetType', 'targetId', 'summary', 'createdAt'])
+        && isValidId(data.logId) && data.logId == logId
+        && isValidId(data.actorUid)
+        && isValidNonEmptyString(data.actorEmail, 254)
+        && isValidNonEmptyString(data.action, 80)
+        && isValidNonEmptyString(data.targetType, 60)
+        && isValidOptionalString(data.targetId, 128)
+        && isValidNonEmptyString(data.summary, 600)
+        && data.createdAt is timestamp;
+    }
+
+    // ------------------------------------------------------------------
+    // Users (PII-Isolated)
+    // ------------------------------------------------------------------
+    match /users/{uid} {
+      allow get: if isSignedIn() && isValidId(uid) && (isSelf(uid) || isOwner());
+      allow list: if isOwner();
+
+      allow create: if isSignedIn()
+        && isValidId(uid)
+        && isSelf(uid)
+        && isValidUserProfile(incoming())
+        && incoming().uid == uid
+        && request.auth.token.email is string
+        && incoming().email.lower() == request.auth.token.email.lower()
+        && incoming().isActive == true
+        && incoming().createdAt == request.time
+        && incoming().lastLogin == request.time
+        && (incoming().role == 'Student' || ((incoming().role == 'Owner' || incoming().role == 'owner') && isBootstrappedOwner()));
+
+      allow update: if isSignedIn()
+        && isValidId(uid)
+        && isValidUserProfile(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().email == existing().email
+        && (
+          (isOwner()
+            && incoming().diff(existing()).affectedKeys().hasOnly(['isActive', 'role', 'displayName', 'updatedAt'])
+            && incoming().updatedAt == request.time) ||
+          (isSelf(uid)
+            && existing().isActive == true
+            && incoming().role == existing().role
+            && incoming().isActive == existing().isActive
+            && (
+              (incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'theme', 'preferredProgramme', 'preferredBranchId', 'updatedAt'])
+                && incoming().updatedAt == request.time) ||
+              (incoming().diff(existing()).affectedKeys().hasOnly(['lastLogin'])
+                && incoming().lastLogin == request.time) ||
+              (incoming().diff(existing()).affectedKeys().hasOnly(['lastLogin', 'photoURL', 'displayName', 'updatedAt'])
+                && incoming().lastLogin == request.time
+                && incoming().updatedAt == request.time)
+            ))
+        );
+
+      allow delete: if false;
+
+      match /bookmarks/{bookmarkId} {
+        allow get: if isSignedIn() && isValidId(uid) && isValidId(bookmarkId) && (isSelf(uid) || isOwner());
+        allow list: if isSignedIn() && (isSelf(uid) || isOwner()) && resource.data.userId == uid;
+        allow create: if isSignedIn()
+          && isValidId(uid) && isValidId(bookmarkId)
+          && isSelf(uid)
+          && isValidBookmark(incoming(), uid, bookmarkId)
+          && incoming().createdAt == request.time
+          && isActiveUser();
+        allow update: if isSignedIn()
+          && isValidId(uid) && isValidId(bookmarkId)
+          && isSelf(uid)
+          && isValidBookmark(incoming(), uid, bookmarkId)
+          && incoming().userId == existing().userId
+          && incoming().subjectId == existing().subjectId
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly(['subjectName', 'subjectCode', 'semester'])
+          && isActiveUser();
+        allow delete: if isSignedIn() && isValidId(uid) && isValidId(bookmarkId) && (isSelf(uid) && isActiveUser() || isOwner());
+      }
+
+      match /progress/{progressId} {
+        allow get: if isSignedIn() && isValidId(uid) && isValidId(progressId) && (isSelf(uid) || isOwner());
+        allow list: if isSignedIn() && (isSelf(uid) || isOwner()) && resource.data.userId == uid;
+        allow create: if isSignedIn()
+          && isValidId(uid) && isValidId(progressId)
+          && isSelf(uid)
+          && isValidProgress(incoming(), uid, progressId)
+          && incoming().updatedAt == request.time
+          && isActiveUser();
+        allow update: if isSignedIn()
+          && isValidId(uid) && isValidId(progressId)
+          && isSelf(uid)
+          && isValidProgress(incoming(), uid, progressId)
+          && incoming().userId == existing().userId
+          && incoming().progressId == existing().progressId
+          && incoming().subjectId == existing().subjectId
+          && incoming().unitId == existing().unitId
+          && incoming().topicId == existing().topicId
+          && incoming().programmeId == existing().programmeId
+          && incoming().branchId == existing().branchId
+          && incoming().diff(existing()).affectedKeys().hasOnly(['completed', 'updatedAt'])
+          && incoming().updatedAt == request.time
+          && isActiveUser();
+        allow delete: if isSignedIn() && isValidId(uid) && isValidId(progressId) && (isSelf(uid) && isActiveUser() || isOwner());
+      }
+    }
+
+    // ------------------------------------------------------------------
+    // Academic Programmes (Separate B.Tech & Degree)
+    // ------------------------------------------------------------------
+    match /programmes/{programmeId} {
+      allow get: if isSignedIn() && isValidProgrammeId(programmeId) && (isActiveUser() || isOwner());
+      allow list: if isSignedIn() && isValidProgrammeId(resource.data.programmeId) && (isActiveUser() || isOwner());
+      allow create: if isSignedIn()
+        && isValidProgrammeId(programmeId)
+        && isValidProgramme(incoming(), programmeId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isOwner();
+      allow update: if isSignedIn()
+        && isValidProgrammeId(programmeId)
+        && isValidProgramme(incoming(), programmeId)
+        && incoming().programmeId == existing().programmeId
+        && incoming().code == existing().code
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'university', 'regulation', 'durationYears', 'totalSemesters', 'description', 'isSampleData', 'updatedAt'])
+        && isOwner();
+      allow delete: if isOwner() && isValidProgrammeId(programmeId);
+    }
+
+    // ------------------------------------------------------------------
+    // Branches (Strictly Scoped to B.Tech OR Degree)
+    // ------------------------------------------------------------------
+    match /branches/{branchId} {
+      allow get: if isSignedIn() && isValidId(branchId) && (isActiveUser() || isOwner());
+      allow list: if isSignedIn() && isValidProgrammeId(resource.data.programmeId) && (isActiveUser() || isOwner());
+      allow create: if isSignedIn()
+        && isValidId(branchId)
+        && isValidBranch(incoming(), branchId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isOwner()
+        && exists(/databases/$(database)/documents/programmes/$(incoming().programmeId));
+      allow update: if isSignedIn()
+        && isValidId(branchId)
+        && isValidBranch(incoming(), branchId)
+        && incoming().branchId == existing().branchId
+        && incoming().programmeId == existing().programmeId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'code', 'durationYears', 'totalSemesters', 'description', 'updatedAt'])
+        && isOwner();
+      allow delete: if isOwner() && isValidId(branchId);
+    }
+
+    // ------------------------------------------------------------------
+    // Curricula (Tracks Pending / Draft / Published per branch & semester)
+    // ------------------------------------------------------------------
+    match /curricula/{curriculumId} {
+      allow get: if isSignedIn() && isValidId(curriculumId) && (isActiveUser() || isOwner());
+      allow list: if isSignedIn() && isValidProgrammeId(resource.data.programmeId) && (isActiveUser() || isOwner());
+      allow create: if isSignedIn()
+        && isValidId(curriculumId)
+        && isValidCurriculum(incoming(), curriculumId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isOwner();
+      allow update: if isSignedIn()
+        && isValidId(curriculumId)
+        && isValidCurriculum(incoming(), curriculumId)
+        && incoming().curriculumId == existing().curriculumId
+        && incoming().programmeId == existing().programmeId
+        && incoming().branchId == existing().branchId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['university', 'regulation', 'academicYear', 'semester', 'semesterLabel', 'status', 'syllabusId', 'subjectCount', 'updatedAt'])
+        && isOwner();
+      allow delete: if isOwner() && isValidId(curriculumId);
+    }
+
+    // ------------------------------------------------------------------
+    // Uploaded Syllabuses (STRICTLY Owner-Only)
+    // ------------------------------------------------------------------
+    match /syllabuses/{syllabusId} {
+      allow get: if isOwner() && isValidId(syllabusId);
+      allow list: if isOwner();
+      allow create: if isSignedIn()
+        && isValidId(syllabusId)
+        && isValidSyllabus(incoming(), syllabusId)
+        && incoming().uploadedBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isOwner();
+      allow update: if isSignedIn()
+        && isValidId(syllabusId)
+        && isValidSyllabus(incoming(), syllabusId)
+        && incoming().syllabusId == existing().syllabusId
+        && incoming().uploadedBy == existing().uploadedBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'university', 'regulation', 'academicYear', 'semester',
+          'pdfUrl', 'storagePath', 'status', 'aiProvider', 'pageCount',
+          'extractedSubjectCount', 'extractedUnitCount', 'extractedTopicCount',
+          'extractionSummary', 'extractedDraftJson', 'warnings', 'errorMessage',
+          'publishedAt', 'updatedAt'
+        ])
+        && isOwner();
+      allow delete: if isOwner() && isValidId(syllabusId);
+    }
+
+    // ------------------------------------------------------------------
+    // Subjects, Units & Topics
+    // ------------------------------------------------------------------
+    match /subjects/{subjectId} {
+      allow get: if isSignedIn() && isValidId(subjectId) && (isActiveUser() || isOwner());
+      allow list: if isSignedIn() && isValidProgrammeId(resource.data.programmeId) && (isActiveUser() || isOwner());
+      allow create: if isSignedIn()
+        && isValidId(subjectId)
+        && isValidSubject(incoming(), subjectId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isOwner()
+        && exists(/databases/$(database)/documents/branches/$(incoming().branchId))
+        && get(/databases/$(database)/documents/branches/$(incoming().branchId)).data.programmeId == incoming().programmeId;
+      allow update: if isSignedIn()
+        && isValidId(subjectId)
+        && isValidSubject(incoming(), subjectId)
+        && incoming().subjectId == existing().subjectId
+        && incoming().programmeId == existing().programmeId
+        && incoming().branchId == existing().branchId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['university', 'academicYear', 'semester', 'semesterLabel', 'name', 'code', 'regulation', 'credits', 'description', 'dataStatus', 'syllabusId', 'sourceDocument', 'publicationStatus', 'updatedAt'])
+        && isOwner();
+      allow delete: if isOwner() && isValidId(subjectId);
+
+      match /units/{unitId} {
+        allow get: if isSignedIn() && isValidId(subjectId) && isValidId(unitId) && (isActiveUser() || isOwner());
+        allow list: if isSignedIn() && isValidProgrammeId(resource.data.programmeId) && (isActiveUser() || isOwner());
+        allow create: if isSignedIn()
+          && isValidId(subjectId) && isValidId(unitId)
+          && isValidUnit(incoming(), subjectId, unitId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isOwner()
+          && exists(/databases/$(database)/documents/subjects/$(subjectId))
+          && get(/databases/$(database)/documents/subjects/$(subjectId)).data.programmeId == incoming().programmeId;
+        allow update: if isSignedIn()
+          && isValidId(subjectId) && isValidId(unitId)
+          && isValidUnit(incoming(), subjectId, unitId)
+          && incoming().unitId == existing().unitId
+          && incoming().subjectId == existing().subjectId
+          && incoming().programmeId == existing().programmeId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['unitNumber', 'title', 'syllabusSummary', 'learningObjectives', 'sourcePage', 'publicationStatus', 'updatedAt'])
+          && isOwner();
+        allow delete: if isOwner() && isValidId(subjectId) && isValidId(unitId);
+
+        match /topics/{topicId} {
+          allow get: if isSignedIn() && isValidId(subjectId) && isValidId(unitId) && isValidId(topicId) && (isActiveUser() || isOwner());
+          allow list: if isSignedIn() && isValidProgrammeId(resource.data.programmeId) && (isActiveUser() || isOwner());
+          allow create: if isSignedIn()
+            && isValidId(subjectId) && isValidId(unitId) && isValidId(topicId)
+            && isValidTopic(incoming(), subjectId, unitId, topicId)
+            && incoming().createdAt == request.time
+            && incoming().updatedAt == request.time
+            && isOwner()
+            && exists(/databases/$(database)/documents/subjects/$(subjectId)/units/$(unitId))
+            && get(/databases/$(database)/documents/subjects/$(subjectId)/units/$(unitId)).data.programmeId == incoming().programmeId;
+          allow update: if isSignedIn()
+            && isValidId(subjectId) && isValidId(unitId) && isValidId(topicId)
+            && isValidTopic(incoming(), subjectId, unitId, topicId)
+            && incoming().topicId == existing().topicId
+            && incoming().subjectId == existing().subjectId
+            && incoming().unitId == existing().unitId
+            && incoming().programmeId == existing().programmeId
+            && incoming().createdAt == existing().createdAt
+            && incoming().updatedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'content', 'subtopics', 'isImportant', 'needsReview', 'sourceType', 'publicationStatus', 'orderIndex', 'updatedAt'])
+            && isOwner();
+          allow delete: if isOwner() && isValidId(subjectId) && isValidId(unitId) && isValidId(topicId);
+        }
+      }
+    }
+
+    // ------------------------------------------------------------------
+    // Study Materials
+    // ------------------------------------------------------------------
+    match /studyMaterials/{materialId} {
+      allow get: if isSignedIn() && isValidId(materialId) && (isActiveUser() || isOwner());
+      allow list: if isSignedIn() && isValidProgrammeId(resource.data.programmeId) && (isActiveUser() || isOwner());
+      allow create: if isSignedIn()
+        && isValidId(materialId)
+        && isValidStudyMaterial(incoming(), materialId)
+        && incoming().uploadedBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isOwner()
+        && exists(/databases/$(database)/documents/subjects/$(incoming().subjectId))
+        && get(/databases/$(database)/documents/subjects/$(incoming().subjectId)).data.programmeId == incoming().programmeId;
+      allow update: if isSignedIn()
+        && isValidId(materialId)
+        && isValidStudyMaterial(incoming(), materialId)
+        && incoming().materialId == existing().materialId
+        && incoming().programmeId == existing().programmeId
+        && incoming().branchId == existing().branchId
+        && incoming().subjectId == existing().subjectId
+        && incoming().uploadedBy == existing().uploadedBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['unitId', 'title', 'description', 'materialType', 'url', 'storagePath', 'sourceType', 'publicationStatus', 'updatedAt'])
+        && isOwner();
+      allow delete: if isOwner() && isValidId(materialId);
+    }
+
+    // ------------------------------------------------------------------
+    // Question Papers
+    // ------------------------------------------------------------------
+    match /questionPapers/{paperId} {
+      allow get: if isSignedIn() && isValidId(paperId) && (isActiveUser() || isOwner());
+      allow list: if isSignedIn() && isValidProgrammeId(resource.data.programmeId) && (isActiveUser() || isOwner());
+      allow create: if isSignedIn()
+        && isValidId(paperId)
+        && isValidQuestionPaper(incoming(), paperId)
+        && incoming().uploadedBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isOwner()
+        && exists(/databases/$(database)/documents/subjects/$(incoming().subjectId))
+        && get(/databases/$(database)/documents/subjects/$(incoming().subjectId)).data.programmeId == incoming().programmeId;
+      allow update: if isSignedIn()
+        && isValidId(paperId)
+        && isValidQuestionPaper(incoming(), paperId)
+        && incoming().paperId == existing().paperId
+        && incoming().programmeId == existing().programmeId
+        && incoming().branchId == existing().branchId
+        && incoming().subjectId == existing().subjectId
+        && incoming().uploadedBy == existing().uploadedBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'examYear', 'examType', 'url', 'storagePath', 'updatedAt'])
+        && isOwner();
+      allow delete: if isOwner() && isValidId(paperId);
+    }
+
+    // ------------------------------------------------------------------
+    // Important Questions
+    // ------------------------------------------------------------------
+    match /importantQuestions/{questionId} {
+      allow get: if isSignedIn() && isValidId(questionId) && (isActiveUser() || isOwner());
+      allow list: if isSignedIn() && isValidProgrammeId(resource.data.programmeId) && (isActiveUser() || isOwner());
+      allow create: if isSignedIn()
+        && isValidId(questionId)
+        && isValidImportantQuestion(incoming(), questionId)
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isOwner()
+        && exists(/databases/$(database)/documents/subjects/$(incoming().subjectId))
+        && get(/databases/$(database)/documents/subjects/$(incoming().subjectId)).data.programmeId == incoming().programmeId;
+      allow update: if isSignedIn()
+        && isValidId(questionId)
+        && isValidImportantQuestion(incoming(), questionId)
+        && incoming().questionId == existing().questionId
+        && incoming().programmeId == existing().programmeId
+        && incoming().branchId == existing().branchId
+        && incoming().subjectId == existing().subjectId
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['unitId', 'question', 'answerHint', 'marks', 'difficulty', 'sourceType', 'publicationStatus', 'updatedAt'])
+        && isOwner();
+      allow delete: if isOwner() && isValidId(questionId);
+    }
+
+    // ------------------------------------------------------------------
+    // Question Banks (Syllabus-listed vs AI-generated revision questions)
+    // ------------------------------------------------------------------
+    match /questionBanks/{questionBankId} {
+      allow get: if isSignedIn() && isValidId(questionBankId) && (isOwner() || (isActiveUser() && resource.data.publicationStatus == 'published'));
+      allow list: if isSignedIn() && isValidProgrammeId(resource.data.programmeId) && (isOwner() || (isActiveUser() && resource.data.publicationStatus == 'published'));
+      allow create: if isSignedIn()
+        && isValidId(questionBankId)
+        && isValidQuestionBankEntry(incoming(), questionBankId)
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isOwner();
+      allow update: if isSignedIn()
+        && isValidId(questionBankId)
+        && isValidQuestionBankEntry(incoming(), questionBankId)
+        && incoming().questionBankId == existing().questionBankId
+        && incoming().programmeId == existing().programmeId
+        && incoming().branchId == existing().branchId
+        && incoming().subjectId == existing().subjectId
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['unitId', 'syllabusId', 'question', 'answerOutline', 'questionType', 'marks', 'difficulty', 'sourceType', 'publicationStatus', 'updatedAt'])
+        && isOwner();
+      allow delete: if isOwner() && isValidId(questionBankId);
+    }
+
+    // ------------------------------------------------------------------
+    // AI-Generated Study Content (Published only for students)
+    // ------------------------------------------------------------------
+    match /aiStudyContent/{contentId} {
+      allow get: if isSignedIn() && isValidId(contentId) && (isOwner() || (isActiveUser() && resource.data.publicationStatus == 'published'));
+      allow list: if isSignedIn() && isValidProgrammeId(resource.data.programmeId) && (isOwner() || (isActiveUser() && resource.data.publicationStatus == 'published'));
+      allow create: if isSignedIn()
+        && isValidId(contentId)
+        && isValidAIStudyContent(incoming(), contentId)
+        && incoming().generatedBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isOwner();
+      allow update: if isSignedIn()
+        && isValidId(contentId)
+        && isValidAIStudyContent(incoming(), contentId)
+        && incoming().contentId == existing().contentId
+        && incoming().programmeId == existing().programmeId
+        && incoming().branchId == existing().branchId
+        && incoming().subjectId == existing().subjectId
+        && incoming().unitId == existing().unitId
+        && incoming().generatedBy == existing().generatedBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['unitTitle', 'simpleExplanation', 'detailedExplanation', 'importantExamTopics', 'revisionNotes', 'shortAnswerQuestions', 'longAnswerQuestions', 'practiceQuestions', 'aiProvider', 'publicationStatus', 'updatedAt'])
+        && isOwner();
+      allow delete: if isOwner() && isValidId(contentId);
+    }
+
+    // ------------------------------------------------------------------
+    // Owner Audit Logs (Append-only, immutable)
+    // ------------------------------------------------------------------
+    match /auditLogs/{logId} {
+      allow get: if isOwner() && isValidId(logId);
+      allow list: if isOwner();
+      allow create: if isSignedIn()
+        && isValidId(logId)
+        && isValidAuditLog(incoming(), logId)
+        && incoming().actorUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && isOwner();
+      allow update, delete: if false;
+    }
+  }
+}

@@ -1,0 +1,842 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user account profile containing role, active status, theme preference, and academic selection.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 254
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "role": {
+          "type": "string",
+          "enum": ["Owner", "owner", "Student"]
+        },
+        "isActive": {
+          "type": "boolean"
+        },
+        "theme": {
+          "type": "string",
+          "enum": ["light", "dark", "system"]
+        },
+        "preferredProgramme": {
+          "type": "string",
+          "enum": ["", "btech", "degree"]
+        },
+        "preferredBranchId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "lastLogin": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "displayName", "email", "photoURL", "role", "isActive", "theme", "createdAt", "lastLogin"]
+    },
+    "Bookmark": {
+      "title": "Bookmark",
+      "description": "A subject bookmarked by an individual user.",
+      "type": "object",
+      "properties": {
+        "bookmarkId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "subjectId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "subjectName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "subjectCode": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "programmeId": {
+          "type": "string",
+          "enum": ["btech", "degree"]
+        },
+        "branchId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "semester": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["bookmarkId", "userId", "subjectId", "subjectName", "subjectCode", "programmeId", "branchId", "semester", "createdAt"]
+    },
+    "TopicProgress": {
+      "title": "TopicProgress",
+      "description": "Completion state for a single topic tracked by an individual user.",
+      "type": "object",
+      "properties": {
+        "progressId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "programmeId": {
+          "type": "string",
+          "enum": ["btech", "degree"]
+        },
+        "branchId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "subjectId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "unitId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "topicId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "completed": {
+          "type": "boolean"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["progressId", "userId", "programmeId", "branchId", "subjectId", "unitId", "topicId", "completed", "updatedAt"]
+    },
+    "Programme": {
+      "title": "Programme",
+      "description": "Top-level academic programme (strictly B.Tech or Degree).",
+      "type": "object",
+      "properties": {
+        "programmeId": {
+          "type": "string",
+          "enum": ["btech", "degree"]
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "code": {
+          "type": "string",
+          "enum": ["BTECH", "DEGREE"]
+        },
+        "university": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "regulation": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "durationYears": {
+          "type": "number"
+        },
+        "totalSemesters": {
+          "type": "number"
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "isSampleData": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["programmeId", "name", "code", "university", "regulation", "durationYears", "totalSemesters", "description", "isSampleData", "createdAt", "updatedAt"]
+    },
+    "Branch": {
+      "title": "Branch",
+      "description": "Academic branch belonging exclusively to one programme.",
+      "type": "object",
+      "properties": {
+        "branchId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "programmeId": {
+          "type": "string",
+          "enum": ["btech", "degree"]
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "code": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 30
+        },
+        "durationYears": {
+          "type": "number"
+        },
+        "totalSemesters": {
+          "type": "number"
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["branchId", "programmeId", "name", "code", "durationYears", "totalSemesters", "description", "createdAt", "updatedAt"]
+    },
+    "Subject": {
+      "title": "Subject",
+      "description": "Academic subject scoped strictly to one programme, branch, and semester.",
+      "type": "object",
+      "properties": {
+        "subjectId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "programmeId": {
+          "type": "string",
+          "enum": ["btech", "degree"]
+        },
+        "branchId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "semester": {
+          "type": "number"
+        },
+        "semesterLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 180
+        },
+        "code": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "regulation": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "credits": {
+          "type": "number"
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 1500
+        },
+        "dataStatus": {
+          "type": "string",
+          "enum": ["verified", "sample"]
+        },
+        "university": { "type": "string", "maxLength": 160 },
+        "academicYear": { "type": "number" },
+        "syllabusId": { "type": "string", "maxLength": 128 },
+        "sourceDocument": { "type": "string", "maxLength": 240 },
+        "publicationStatus": { "type": "string", "enum": ["draft", "awaiting_publication", "published", "archived"] },
+        "needsReview": { "type": "boolean" },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["subjectId", "programmeId", "branchId", "semester", "semesterLabel", "name", "code", "regulation", "credits", "description", "dataStatus", "createdAt", "updatedAt"]
+    },
+    "Unit": {
+      "title": "Unit",
+      "description": "Syllabus unit within a subject.",
+      "type": "object",
+      "properties": {
+        "unitId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "subjectId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "programmeId": {
+          "type": "string",
+          "enum": ["btech", "degree"]
+        },
+        "unitNumber": {
+          "type": "number"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "syllabusSummary": {
+          "type": "string",
+          "maxLength": 3000
+        },
+        "learningObjectives": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "sourcePage": { "type": "string", "maxLength": 40 },
+        "sourceType": { "type": "string", "enum": ["syllabus", "ai_generated", "owner_manual"] },
+        "publicationStatus": { "type": "string", "enum": ["draft", "awaiting_publication", "published", "archived"] },
+        "needsReview": { "type": "boolean" },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["unitId", "subjectId", "programmeId", "unitNumber", "title", "syllabusSummary", "createdAt", "updatedAt"]
+    },
+    "Topic": {
+      "title": "Topic",
+      "description": "Individual syllabus topic within a unit.",
+      "type": "object",
+      "properties": {
+        "topicId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "subjectId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "unitId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "programmeId": {
+          "type": "string",
+          "enum": ["btech", "degree"]
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 220
+        },
+        "content": {
+          "type": "string",
+          "maxLength": 6000
+        },
+        "isImportant": {
+          "type": "boolean"
+        },
+        "orderIndex": {
+          "type": "number"
+        },
+        "subtopics": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "sourceType": { "type": "string", "enum": ["syllabus", "ai_generated", "owner_manual"] },
+        "needsReview": { "type": "boolean" },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["topicId", "subjectId", "unitId", "programmeId", "title", "content", "isImportant", "orderIndex", "createdAt", "updatedAt"]
+    },
+    "StudyMaterial": {
+      "title": "StudyMaterial",
+      "description": "Study material document or reference link for a subject.",
+      "type": "object",
+      "properties": {
+        "materialId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "programmeId": {
+          "type": "string",
+          "enum": ["btech", "degree"]
+        },
+        "branchId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "subjectId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "unitId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "materialType": {
+          "type": "string",
+          "enum": ["pdf", "notes", "slides", "link", "video"]
+        },
+        "url": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "storagePath": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "uploadedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["materialId", "programmeId", "branchId", "subjectId", "title", "description", "materialType", "url", "storagePath", "uploadedBy", "createdAt", "updatedAt"]
+    },
+    "QuestionPaper": {
+      "title": "QuestionPaper",
+      "description": "Previous examination question paper for a subject.",
+      "type": "object",
+      "properties": {
+        "paperId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "programmeId": {
+          "type": "string",
+          "enum": ["btech", "degree"]
+        },
+        "branchId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "subjectId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "examYear": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 20
+        },
+        "examType": {
+          "type": "string",
+          "enum": ["regular", "supplementary", "midterm", "model"]
+        },
+        "url": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "storagePath": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "uploadedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["paperId", "programmeId", "branchId", "subjectId", "title", "examYear", "examType", "url", "storagePath", "uploadedBy", "createdAt", "updatedAt"]
+    },
+    "ImportantQuestion": {
+      "title": "ImportantQuestion",
+      "description": "Curated important exam question linked to a subject and optional unit.",
+      "type": "object",
+      "properties": {
+        "questionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "programmeId": {
+          "type": "string",
+          "enum": ["btech", "degree"]
+        },
+        "branchId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "subjectId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "unitId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "question": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 1500
+        },
+        "answerHint": {
+          "type": "string",
+          "maxLength": 3000
+        },
+        "marks": {
+          "type": "number"
+        },
+        "difficulty": {
+          "type": "string",
+          "enum": ["easy", "medium", "hard"]
+        },
+        "createdBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["questionId", "programmeId", "branchId", "subjectId", "question", "answerHint", "marks", "difficulty", "createdBy", "createdAt", "updatedAt"]
+    },
+    "Curriculum": {
+      "title": "Curriculum",
+      "description": "Programme/branch/semester slot tracking official syllabus publication coverage without fabricating unuploaded content.",
+      "type": "object",
+      "properties": {
+        "curriculumId": { "type": "string", "maxLength": 200 },
+        "programmeId": { "type": "string", "enum": ["btech", "degree"] },
+        "branchId": { "type": "string", "maxLength": 128 },
+        "university": { "type": "string", "maxLength": 160 },
+        "regulation": { "type": "string", "maxLength": 60 },
+        "academicYear": { "type": "number" },
+        "semester": { "type": "number" },
+        "semesterLabel": { "type": "string", "maxLength": 40 },
+        "status": { "type": "string", "enum": ["syllabus_pending", "draft", "published"] },
+        "syllabusId": { "type": "string", "maxLength": 128 },
+        "subjectCount": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["curriculumId", "programmeId", "branchId", "university", "regulation", "academicYear", "semester", "semesterLabel", "status", "subjectCount", "createdAt", "updatedAt"]
+    },
+    "SyllabusRecord": {
+      "title": "SyllabusRecord",
+      "description": "Owner-only uploaded PDF syllabus document, extraction pipeline state, and reviewable AI draft.",
+      "type": "object",
+      "properties": {
+        "syllabusId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 200 },
+        "fileName": { "type": "string", "maxLength": 220 },
+        "fileSizeBytes": { "type": "number" },
+        "mimeType": { "type": "string", "maxLength": 80 },
+        "contentHash": { "type": "string", "maxLength": 128 },
+        "programmeId": { "type": "string", "enum": ["btech", "degree"] },
+        "branchId": { "type": "string", "maxLength": 128 },
+        "university": { "type": "string", "maxLength": 160 },
+        "regulation": { "type": "string", "maxLength": 60 },
+        "academicYear": { "type": "number" },
+        "semester": { "type": "number" },
+        "pdfUrl": { "type": "string", "maxLength": 2000 },
+        "storagePath": { "type": "string", "maxLength": 500 },
+        "status": { "type": "string" },
+        "aiProvider": { "type": "string", "maxLength": 40 },
+        "pageCount": { "type": "number" },
+        "extractedSubjectCount": { "type": "number" },
+        "extractedUnitCount": { "type": "number" },
+        "extractedTopicCount": { "type": "number" },
+        "extractionSummary": { "type": "string", "maxLength": 1500 },
+        "extractedDraftJson": { "type": "string", "maxLength": 700000 },
+        "warnings": { "type": "array", "items": { "type": "string" } },
+        "errorMessage": { "type": "string", "maxLength": 2000 },
+        "uploadedBy": { "type": "string", "maxLength": 128 },
+        "publishedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["syllabusId", "title", "fileName", "fileSizeBytes", "mimeType", "contentHash", "programmeId", "branchId", "university", "regulation", "academicYear", "semester", "pdfUrl", "storagePath", "status", "aiProvider", "pageCount", "extractedSubjectCount", "extractedUnitCount", "extractedTopicCount", "extractionSummary", "extractedDraftJson", "warnings", "errorMessage", "uploadedBy", "createdAt", "updatedAt"]
+    },
+    "QuestionBankEntry": {
+      "title": "QuestionBankEntry",
+      "description": "Exam or revision question explicitly labelled as sourced from the syllabus PDF or AI-generated.",
+      "type": "object",
+      "properties": {
+        "questionBankId": { "type": "string", "maxLength": 128 },
+        "programmeId": { "type": "string", "enum": ["btech", "degree"] },
+        "branchId": { "type": "string", "maxLength": 128 },
+        "subjectId": { "type": "string", "maxLength": 128 },
+        "unitId": { "type": "string", "maxLength": 128 },
+        "syllabusId": { "type": "string", "maxLength": 128 },
+        "question": { "type": "string", "maxLength": 1500 },
+        "answerOutline": { "type": "string", "maxLength": 4000 },
+        "questionType": { "type": "string", "enum": ["short_answer", "long_answer", "practice", "syllabus_listed"] },
+        "marks": { "type": "number" },
+        "difficulty": { "type": "string", "enum": ["easy", "medium", "hard"] },
+        "sourceType": { "type": "string", "enum": ["syllabus", "ai_generated", "owner_manual"] },
+        "publicationStatus": { "type": "string", "enum": ["draft", "awaiting_publication", "published", "archived"] },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["questionBankId", "programmeId", "branchId", "subjectId", "question", "answerOutline", "questionType", "marks", "difficulty", "sourceType", "publicationStatus", "createdBy", "createdAt", "updatedAt"]
+    },
+    "AIStudyContent": {
+      "title": "AIStudyContent",
+      "description": "Clearly labelled AI-generated unit study guide, notes, and practice questions reviewed by the Owner.",
+      "type": "object",
+      "properties": {
+        "contentId": { "type": "string", "maxLength": 128 },
+        "programmeId": { "type": "string", "enum": ["btech", "degree"] },
+        "branchId": { "type": "string", "maxLength": 128 },
+        "subjectId": { "type": "string", "maxLength": 128 },
+        "unitId": { "type": "string", "maxLength": 128 },
+        "syllabusId": { "type": "string", "maxLength": 128 },
+        "unitTitle": { "type": "string", "maxLength": 200 },
+        "simpleExplanation": { "type": "string", "maxLength": 8000 },
+        "detailedExplanation": { "type": "string", "maxLength": 14000 },
+        "importantExamTopics": { "type": "array", "items": { "type": "string" } },
+        "revisionNotes": { "type": "string", "maxLength": 10000 },
+        "shortAnswerQuestions": { "type": "array" },
+        "longAnswerQuestions": { "type": "array" },
+        "practiceQuestions": { "type": "array" },
+        "sourceType": { "type": "string", "enum": ["ai_generated"] },
+        "aiProvider": { "type": "string", "maxLength": 40 },
+        "publicationStatus": { "type": "string", "enum": ["draft", "awaiting_publication", "published", "archived"] },
+        "generatedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["contentId", "programmeId", "branchId", "subjectId", "unitId", "syllabusId", "unitTitle", "simpleExplanation", "detailedExplanation", "importantExamTopics", "revisionNotes", "shortAnswerQuestions", "longAnswerQuestions", "practiceQuestions", "sourceType", "aiProvider", "publicationStatus", "generatedBy", "createdAt", "updatedAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Append-only immutable audit log of Owner administration actions.",
+      "type": "object",
+      "properties": {
+        "logId": { "type": "string", "maxLength": 128 },
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "actorEmail": { "type": "string", "maxLength": 254 },
+        "action": { "type": "string", "maxLength": 80 },
+        "targetType": { "type": "string", "maxLength": 60 },
+        "targetId": { "type": "string", "maxLength": 128 },
+        "summary": { "type": "string", "maxLength": 600 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["logId", "actorUid", "actorEmail", "action", "targetType", "targetId", "summary", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{uid}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profiles storing displayName, email, role, active state, and preferences."
+    },
+    "/users/{uid}/bookmarks/{bookmarkId}": {
+      "schema": { "$ref": "#/entities/Bookmark" },
+      "description": "User-private bookmarked subjects."
+    },
+    "/users/{uid}/progress/{progressId}": {
+      "schema": { "$ref": "#/entities/TopicProgress" },
+      "description": "User-private topic completion records."
+    },
+    "/programmes/{programmeId}": {
+      "schema": { "$ref": "#/entities/Programme" },
+      "description": "Separate academic programmes (btech and degree)."
+    },
+    "/branches/{branchId}": {
+      "schema": { "$ref": "#/entities/Branch" },
+      "description": "Branches linked strictly to either btech or degree."
+    },
+    "/subjects/{subjectId}": {
+      "schema": { "$ref": "#/entities/Subject" },
+      "description": "Academic subjects scoped to a single programme, branch, and semester."
+    },
+    "/subjects/{subjectId}/units/{unitId}": {
+      "schema": { "$ref": "#/entities/Unit" },
+      "description": "Units belonging to a subject."
+    },
+    "/subjects/{subjectId}/units/{unitId}/topics/{topicId}": {
+      "schema": { "$ref": "#/entities/Topic" },
+      "description": "Topics inside a unit."
+    },
+    "/studyMaterials/{materialId}": {
+      "schema": { "$ref": "#/entities/StudyMaterial" },
+      "description": "Study material files and reference links."
+    },
+    "/questionPapers/{paperId}": {
+      "schema": { "$ref": "#/entities/QuestionPaper" },
+      "description": "Previous examination question papers."
+    },
+    "/importantQuestions/{questionId}": {
+      "schema": { "$ref": "#/entities/ImportantQuestion" },
+      "description": "Curated important examination questions."
+    },
+    "/curricula/{curriculumId}": {
+      "schema": { "$ref": "#/entities/Curriculum" },
+      "description": "Official curriculum slot matrix for B.Tech (JNTUH R25) and Degree."
+    },
+    "/syllabuses/{syllabusId}": {
+      "schema": { "$ref": "#/entities/SyllabusRecord" },
+      "description": "Owner-only uploaded PDF syllabuses and AI extraction drafts."
+    },
+    "/questionBanks/{entryId}": {
+      "schema": { "$ref": "#/entities/QuestionBankEntry" },
+      "description": "Published-only for students; distinguishes syllabus PDF questions from AI-generated revision questions."
+    },
+    "/aiStudyContent/{contentId}": {
+      "schema": { "$ref": "#/entities/AIStudyContent" },
+      "description": "Published-only for students; Owner-reviewed AI-generated study guides."
+    },
+    "/auditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Immutable append-only Owner action audit log."
+    }
+  }
+}

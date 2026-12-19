@@ -1,0 +1,168 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --font-display: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+    --font-body: 'DM Sans', system-ui, -apple-system, sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+  }
+
+  html {
+    font-family: var(--font-body);
+    scroll-behavior: smooth;
+  }
+
+  h1, h2, h3, h4, h5, h6 {
+    font-family: var(--font-display);
+    text-wrap: balance;
+  }
+
+  body {
+    overflow-x: hidden;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.font-mono {
+  font-family: var(--font-mono);
+}
+
+/* Dark theme: true neutral grey background surfaces with crisp blue primary buttons */
+.dark {
+  color-scheme: dark;
+  --color-slate-950: #2a2d32;
+  --color-slate-900: #35383f;
+  --color-slate-800: #454952;
+  --color-slate-700: #5a5f6a;
+  --color-slate-600: #737986;
+  --color-slate-500: #9aa0ac;
+  --color-slate-400: #c2c7d0;
+  --color-slate-300: #d8dce3;
+  --color-slate-200: #e6e9ee;
+  --color-slate-100: #f3f4f6;
+}
+
+.dark body {
+  background-color: #2a2d32;
+  color: #f3f4f6;
+}
+
+.math-prose .katex {
+  font-size: 1.03em;
+}
+
+.math-prose .katex-display {
+  margin: 0;
+  text-align: left;
+}
+
+.dark .math-prose .katex {
+  color: #f3f4f6;
+}
+
+@keyframes welcomeSweep {
+  0% {
+    transform: translateX(-120%) skewX(-18deg);
+    opacity: 0;
+  }
+  25% {
+    opacity: 0.7;
+  }
+  100% {
+    transform: translateX(220%) skewX(-18deg);
+    opacity: 0;
+  }
+}
+
+@keyframes welcomePulseRing {
+  0% {
+    transform: scale(0.72);
+    opacity: 0.55;
+  }
+  100% {
+    transform: scale(1.42);
+    opacity: 0;
+  }
+}
+
+@keyframes welcomeRise {
+  0% {
+    opacity: 0;
+    transform: translateY(20px) scale(0.97);
+    filter: blur(4px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+    filter: blur(0);
+  }
+}
+
+@keyframes welcomeLineGrow {
+  0% {
+    transform: scaleX(0);
+    opacity: 0.3;
+  }
+  100% {
+    transform: scaleX(1);
+    opacity: 1;
+  }
+}
+
+@keyframes welcomeProgressBar {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}
+
+@keyframes welcomeLogoHero {
+  0% {
+    opacity: 0;
+    transform: scale(0.86);
+  }
+  45% {
+    opacity: 1;
+    transform: scale(1.03);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.welcome-sweep {
+  animation: welcomeSweep 1.8s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.welcome-ring {
+  animation: welcomePulseRing 2.1s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+
+.welcome-rise {
+  animation: welcomeRise 0.65s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.welcome-line-grow {
+  transform-origin: center;
+  animation: welcomeLineGrow 0.7s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.welcome-logo-hero {
+  animation: welcomeLogoHero 0.9s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

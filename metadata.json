@@ -1,0 +1,6 @@
+{
+  "name": "ALL ONE",
+  "description": "Complete academic learning platform for B.Tech (JNTUH R25) and Degree programmes with Firebase authentication, syllabus reading, bookmarks, progress tracking, and owner administration.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
