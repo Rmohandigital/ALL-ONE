@@ -1,4 +1,5 @@
 import { extractText, getDocumentProxy } from 'unpdf';
+import { cleanEscapedWhitespace, normalizeMathMarkdown } from '../src/utils/mathFormat.js';
 
 export type AIProviderId = 'groq' | 'sambanova' | 'ollama' | 'gemini' | 'none';
 export type ActiveProviderId = 'groq' | 'sambanova' | 'ollama';
@@ -906,9 +907,15 @@ Do NOT introduce unrelated topics outside the syllabus unit.
 Every generated question and note will be clearly labelled AI-generated in the platform—never claim these questions are official university exam papers.
 MATHEMATICS & NUMERICAL ACCURACY RULES:
 - Format EVERY mathematical formula, fraction, matrix, integral, derivative, limit, root, exponent, and Greek symbol using valid LaTeX: $...$ for inline math and $$...$$ on its own line for display equations.
-- For matrices use \\begin{bmatrix} ... \\end{bmatrix}. Never write garbled plain-text fractions or loose backslashes outside $...$.
+- For matrices use \\begin{bmatrix} ... \\end{bmatrix} on its own $$...$$ display block.
+- Put each row operation (e.g., $R_2 \\rightarrow R_2 - 2R_1$) and each resulting matrix on its own separate line.
+- Never emit literal escaped \\n characters; use actual JSON newlines inside strings.
 - Verify every arithmetic sign, matrix determinant/trace, eigenvalue, derivative, and integration limit step-by-step before outputting the final answer.
 Return ONLY valid JSON with keys: simpleExplanation (string), detailedExplanation (string), importantExamTopics (string[]), revisionNotes (string), shortAnswerQuestions ([{question, answer, marks}]), longAnswerQuestions ([{question, answerOutline, marks}]), practiceQuestions ([{question, hint, difficulty}]).`;
+
+function cleanMathText(val: unknown, maxLen: number): string {
+  return normalizeMathMarkdown(cleanEscapedWhitespace(String(val || '').trim())).slice(0, maxLen);
+}
 
 function normalizeStudyContent(
   parsed: Record<string, unknown>
@@ -917,8 +924,8 @@ function normalizeStudyContent(
     .map((item) => {
       const q = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>;
       return {
-        question: String(q.question || '').trim().slice(0, 600),
-        answer: String(q.answer || '').trim().slice(0, 1500),
+        question: cleanMathText(q.question, 600),
+        answer: cleanMathText(q.answer, 1500),
         marks: Math.max(1, Math.min(10, Math.round(Number(q.marks) || 2))),
       };
     })
@@ -929,8 +936,8 @@ function normalizeStudyContent(
     .map((item) => {
       const q = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>;
       return {
-        question: String(q.question || '').trim().slice(0, 700),
-        answerOutline: String(q.answerOutline || '').trim().slice(0, 2500),
+        question: cleanMathText(q.question, 700),
+        answerOutline: cleanMathText(q.answerOutline, 2500),
         marks: Math.max(5, Math.min(20, Math.round(Number(q.marks) || 10))),
       };
     })
@@ -944,16 +951,16 @@ function normalizeStudyContent(
       const difficulty: 'easy' | 'medium' | 'hard' =
         rawDiff === 'easy' || rawDiff === 'hard' ? rawDiff : 'medium';
       return {
-        question: String(q.question || '').trim().slice(0, 600),
-        hint: String(q.hint || '').trim().slice(0, 1000),
+        question: cleanMathText(q.question, 600),
+        hint: cleanMathText(q.hint, 1000),
         difficulty,
       };
     })
     .filter((q) => q.question)
     .slice(0, 10);
 
-  const simpleExplanation = String(parsed.simpleExplanation || '').trim().slice(0, 6000);
-  const detailedExplanation = String(parsed.detailedExplanation || '').trim().slice(0, 10000);
+  const simpleExplanation = cleanMathText(parsed.simpleExplanation, 6000);
+  const detailedExplanation = cleanMathText(parsed.detailedExplanation, 10000);
   if (!simpleExplanation && !detailedExplanation && shortAnswerQuestions.length === 0) {
     throw new Error('Provider returned empty study material JSON.');
   }
@@ -962,10 +969,10 @@ function normalizeStudyContent(
     simpleExplanation,
     detailedExplanation,
     importantExamTopics: (Array.isArray(parsed.importantExamTopics) ? parsed.importantExamTopics : [])
-      .map((t) => String(t || '').trim())
+      .map((t) => cleanMathText(t, 400))
       .filter(Boolean)
       .slice(0, 20),
-    revisionNotes: String(parsed.revisionNotes || '').trim().slice(0, 8000),
+    revisionNotes: cleanMathText(parsed.revisionNotes, 8000),
     shortAnswerQuestions,
     longAnswerQuestions,
     practiceQuestions,
@@ -1014,7 +1021,7 @@ export async function runStudyContentGeneration(input: {
     '- practiceQuestions: 4 practice questions with hints and difficulty ("easy" | "medium" | "hard")',
   ].join('\n');
 
-  const cacheKey = buildCacheKey('unit-guide', [
+  const cacheKey = buildCacheKey('unit-guide-v2', [
     input.programmeName,
     input.subjectCode,
     input.regulation,
@@ -1069,24 +1076,32 @@ Answer strictly based on the given syllabus topic. Be clear, exam-oriented, conc
 If the student asked a specific question or math problem, solve it directly and completely in directAnswer first.
 If no specific question was asked, leave directAnswer empty and focus on complete exam-ready explanations and Q&A.
 CRITICAL MATHEMATICS & NUMERICAL ACCURACY RULES:
-1. For any math, matrix, calculus, probability, physics, or numerical problem:
-   - Write out **Given**, **Formula**, **Step-by-Step Solution**, **Verification Check** (substitute back / check trace & determinant / differentiate back), and **Final Answer**.
-   - Double-check EVERY arithmetic operation, sign, row reduction, fraction, exponent, and boundary limit before writing the final answer.
-2. Format ALL equations, fractions, matrices, integrals, summations, derivatives, limits, vectors, and symbols in valid LaTeX:
+1. For ANY math, matrix, calculus, probability, physics, or numerical problem, format directAnswer cleanly with these exact section headings separated by blank lines:
+   **QUESTION**
+   **GIVEN INFORMATION**
+   **WHAT WE NEED TO FIND**
+   **FORMULA OR METHOD**
+   **STEP-BY-STEP SOLUTION**
+   **FINAL ANSWER**
+   **VERIFICATION**
+2. Double-check EVERY arithmetic operation, sign, row reduction, fraction, exponent, and boundary limit before writing the final answer.
+3. Format ALL equations, fractions, matrices, integrals, summations, derivatives, limits, vectors, and symbols in valid LaTeX:
    - Inline math: $...$
-   - Display equations: $$...$$ on its own line
-   - Matrices: $$\\begin{bmatrix} a & b \\\\ c & d \\end{bmatrix}$$
+   - Display equations: $$...$$ on its OWN line surrounded by blank lines
+   - Matrices: $$\\begin{bmatrix} a & b \\\\ c & d \\end{bmatrix}$$ on its own separate display block (NEVER combine two matrices on the same line)
+   - Row operations: write each row operation on its own separate line (e.g. $R_2 \\rightarrow R_2 - 2R_1$ on one line, $R_3 \\rightarrow R_3 - R_1$ on the next line, followed by the resulting matrix in $$...$$)
    - Fractions: \\frac{a}{b}, Integrals: \\int_{a}^{b} f(x)\\,dx
-3. Never leave raw LaTeX commands outside $...$ or $$...$$ delimiters.
-4. Remember JSON escaping: double every backslash inside JSON strings (e.g., \\\\frac, \\\\begin{bmatrix}).
+4. Never leave raw LaTeX commands outside $...$ or $$...$$ delimiters.
+5. Never mix multiple questions together in one answer, and NEVER output literal escaped \\n sequences in prose—use real newline breaks inside JSON strings.
+6. Remember JSON escaping: double every backslash before LaTeX commands inside JSON strings (e.g., \\\\frac, \\\\begin{bmatrix}, \\\\rightarrow).
 Return ONLY valid JSON with keys: directAnswer (string), simpleExplanation (string), detailedAnswer (string), keyPoints (string[]), shortQA ([{question, answer, marks}]), longQA ([{question, answerOutline, marks}]).`;
 
 function normalizeTopicAnswer(
   parsed: Record<string, unknown>
 ): Omit<TopicAnswerPayload, 'providerUsed' | 'failoverUsed' | 'elapsedMs'> {
-  const directAnswer = String(parsed.directAnswer || '').trim().slice(0, 4000);
-  const simpleExplanation = String(parsed.simpleExplanation || '').trim().slice(0, 3000);
-  const detailedAnswer = String(parsed.detailedAnswer || '').trim().slice(0, 8000);
+  const directAnswer = cleanMathText(parsed.directAnswer, 6000);
+  const simpleExplanation = cleanMathText(parsed.simpleExplanation, 3500);
+  const detailedAnswer = cleanMathText(parsed.detailedAnswer, 9000);
 
   if (!directAnswer && !simpleExplanation && !detailedAnswer) {
     throw new Error('Provider returned empty topic answer JSON.');
@@ -1097,15 +1112,15 @@ function normalizeTopicAnswer(
     simpleExplanation,
     detailedAnswer,
     keyPoints: (Array.isArray(parsed.keyPoints) ? parsed.keyPoints : [])
-      .map((p) => String(p || '').trim())
+      .map((p) => cleanMathText(p, 500))
       .filter(Boolean)
       .slice(0, 10),
     shortQA: (Array.isArray(parsed.shortQA) ? parsed.shortQA : [])
       .map((entry) => {
         const q = (entry && typeof entry === 'object' ? entry : {}) as Record<string, unknown>;
         return {
-          question: String(q.question || '').trim().slice(0, 500),
-          answer: String(q.answer || '').trim().slice(0, 1200),
+          question: cleanMathText(q.question, 500),
+          answer: cleanMathText(q.answer, 1500),
           marks: Math.max(1, Math.min(5, Math.round(Number(q.marks) || 2))),
         };
       })
@@ -1115,8 +1130,8 @@ function normalizeTopicAnswer(
       .map((entry) => {
         const q = (entry && typeof entry === 'object' ? entry : {}) as Record<string, unknown>;
         return {
-          question: String(q.question || '').trim().slice(0, 600),
-          answerOutline: String(q.answerOutline || '').trim().slice(0, 2200),
+          question: cleanMathText(q.question, 600),
+          answerOutline: cleanMathText(q.answerOutline, 2500),
           marks: Math.max(5, Math.min(15, Math.round(Number(q.marks) || 10))),
         };
       })
@@ -1166,7 +1181,7 @@ export async function runTopicAnswerGeneration(input: {
     .filter(Boolean)
     .join('\n');
 
-  const cacheKey = buildCacheKey('topic-answer', [
+  const cacheKey = buildCacheKey('topic-answer-v2', [
     input.programmeName,
     input.subjectCode,
     input.unitNumber,

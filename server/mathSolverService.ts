@@ -5,6 +5,7 @@ import {
   type AIProviderId,
 } from './aiProviders.js';
 import { verifyMathProblem, type DeterministicVerification } from './mathVerifier.js';
+import { cleanEscapedWhitespace, normalizeMathMarkdown } from '../src/utils/mathFormat.js';
 
 export type MathDifficultyMode = 'beginner' | 'student' | 'expert';
 
@@ -84,18 +85,28 @@ STRICT PEDAGOGICAL & ACCURACY RULES:
 3. NEVER invent missing values or guess unreadable symbols. If the question is genuinely ambiguous, incomplete, or unreadable, set needsClarification=true and explain clearly in clarificationMessage what the student should clarify.
 4. Format ALL mathematical expressions in valid LaTeX:
    - Inline math: $...$
-   - Display equations: $$...$$
-   - Matrices: $$\\begin{bmatrix} a & b \\\\ c & d \\end{bmatrix}$$
+   - Display equations: $$...$$ on their own line
+   - Matrices: $$\\begin{bmatrix} a & b \\\\ c & d \\end{bmatrix}$$ (one matrix per display block)
+   - Row operations: list each row operation on its own separate line (e.g., $R_2 \\rightarrow R_2 - 2R_1$) before showing the transformed matrix
    - Fractions: \\frac{a}{b}, Integrals: \\int_{a}^{b} f(x)\\,dx
-   - Double-escape every backslash inside JSON strings (e.g., \\\\frac, \\\\begin{bmatrix}).
+   - Double-escape every backslash before LaTeX commands inside JSON strings (e.g., \\\\frac, \\\\begin{bmatrix}).
+   - NEVER output literal escaped \\n characters in explanations.
 5. If a deterministic Math Engine verification result is supplied in the prompt, CHECK your final answer against it carefully and fix any arithmetic discrepancy before responding.
 6. Provide alternativeMethod ONLY when a genuinely distinct, practical second method exists (otherwise set alternativeMethod to null).
 7. Return ONLY valid JSON matching the exact schema requested.`;
 
+function cleanField(val: unknown, maxLen: number): string {
+  return cleanEscapedWhitespace(String(val ?? '').trim()).slice(0, maxLen);
+}
+
+function cleanLatexBlock(val: unknown, maxLen: number): string {
+  return normalizeMathMarkdown(cleanEscapedWhitespace(String(val ?? '').trim())).slice(0, maxLen);
+}
+
 function normalizeStringArray(val: unknown, maxLen: number): string[] {
   if (!Array.isArray(val)) return [];
   return val
-    .map((item) => String(item ?? '').trim())
+    .map((item) => cleanField(item, 600))
     .filter(Boolean)
     .slice(0, maxLen);
 }
@@ -107,7 +118,7 @@ function normalizeMathSolution(
   fallbackQuestion: string
 ): Omit<MathSolutionPayload, 'providerUsed' | 'failoverUsed' | 'elapsedMs'> {
   const needsClarification = Boolean(parsed.needsClarification);
-  const clarificationMessage = String(parsed.clarificationMessage || '').trim().slice(0, 1000);
+  const clarificationMessage = cleanField(parsed.clarificationMessage, 1000);
   const s1 = (parsed.step1Understand && typeof parsed.step1Understand === 'object'
     ? parsed.step1Understand
     : {}) as Record<string, unknown>;
@@ -132,11 +143,11 @@ function normalizeMathSolution(
         stepNumber: Number.isFinite(Number(st.stepNumber)) && Number(st.stepNumber) > 0
           ? Math.round(Number(st.stepNumber))
           : idx + 1,
-        title: String(st.title || `Step ${idx + 1}`).trim().slice(0, 140),
-        equationLatex: String(st.equationLatex || '').trim().slice(0, 1500),
-        operation: String(st.operation || '').trim().slice(0, 600),
-        why: String(st.why || '').trim().slice(0, 600),
-        resultLatex: String(st.resultLatex || '').trim().slice(0, 1000),
+        title: cleanField(st.title || `Step ${idx + 1}`, 140),
+        equationLatex: cleanLatexBlock(st.equationLatex, 1500),
+        operation: cleanLatexBlock(st.operation, 600),
+        why: cleanLatexBlock(st.why, 600),
+        resultLatex: cleanLatexBlock(st.resultLatex, 1000),
       };
     })
     .filter((s) => s.equationLatex || s.operation || s.resultLatex)
@@ -145,19 +156,19 @@ function normalizeMathSolution(
   let alternativeMethod: MathSolutionPayload['alternativeMethod'] = null;
   if (parsed.alternativeMethod && typeof parsed.alternativeMethod === 'object') {
     const alt = parsed.alternativeMethod as Record<string, unknown>;
-    const altTitle = String(alt.title || '').trim().slice(0, 160);
+    const altTitle = cleanField(alt.title, 160);
     const altSteps = normalizeStringArray(alt.steps, 15);
     if (altTitle && altSteps.length > 0) {
       alternativeMethod = {
         title: altTitle,
         steps: altSteps,
-        finalAnswerLatex: String(alt.finalAnswerLatex || '').trim().slice(0, 600),
-        comparison: String(alt.comparison || '').trim().slice(0, 700),
+        finalAnswerLatex: cleanLatexBlock(alt.finalAnswerLatex, 600),
+        comparison: cleanField(alt.comparison, 700),
       };
     }
   }
 
-  const finalPlain = String(s5.plainText || s5.answerLatex || '').trim().slice(0, 600);
+  const finalPlain = cleanField(s5.plainText || s5.answerLatex, 600);
   if (!needsClarification && step4Steps.length === 0 && !finalPlain) {
     throw new Error('AI returned an incomplete mathematics solution.');
   }
@@ -167,52 +178,51 @@ function normalizeMathSolution(
   const verificationPassed = engine.checked ? engine.passed : null;
   const verificationMethod = engine.checked
     ? engine.method
-    : String(s6.method || 'Symbolic / manual review').trim().slice(0, 240);
+    : cleanField(s6.method || 'Symbolic / manual review', 240);
   const verificationNote = engine.checked
     ? engine.checkDetails
-    : String(
+    : cleanField(
         s6.note ||
-          'No automated numeric verification ran for this problem type. Double-check the algebraic steps independently.'
-      )
-        .trim()
-        .slice(0, 1000);
+          'No automated numeric verification ran for this problem type. Double-check the algebraic steps independently.',
+        1000
+      );
 
   return {
     needsClarification,
     clarificationMessage,
-    interpretedQuestion: String(parsed.interpretedQuestion || fallbackQuestion).trim().slice(0, 1200),
-    topicCategory: String(parsed.topicCategory || 'Mathematics').trim().slice(0, 80),
+    interpretedQuestion: cleanLatexBlock(parsed.interpretedQuestion || fallbackQuestion, 1200),
+    topicCategory: cleanField(parsed.topicCategory || 'Mathematics', 80),
     step1Understand: {
       given: normalizeStringArray(s1.given, 12),
-      required: String(s1.required || '').trim().slice(0, 500),
+      required: cleanField(s1.required, 500),
       conditions: normalizeStringArray(s1.conditions, 8),
       concepts: normalizeStringArray(s1.concepts, 10),
     },
     step2Formula: {
-      formulaLatex: String(s2.formulaLatex || '').trim().slice(0, 1200),
-      whyUsed: String(s2.whyUsed || '').trim().slice(0, 800),
+      formulaLatex: cleanLatexBlock(s2.formulaLatex, 1200),
+      whyUsed: cleanLatexBlock(s2.whyUsed, 800),
       symbols: normalizeStringArray(s2.symbols, 12),
-      applicability: String(s2.applicability || '').trim().slice(0, 600),
+      applicability: cleanField(s2.applicability, 600),
     },
     step3Substitution: {
-      substitutedLatex: String(s3.substitutedLatex || '').trim().slice(0, 1500),
-      explanation: String(s3.explanation || '').trim().slice(0, 800),
+      substitutedLatex: cleanLatexBlock(s3.substitutedLatex, 1500),
+      explanation: cleanLatexBlock(s3.explanation, 800),
     },
     step4Steps,
     step5FinalAnswer: {
-      answerLatex: String(s5.answerLatex || finalPlain).trim().slice(0, 1000),
+      answerLatex: cleanLatexBlock(s5.answerLatex || finalPlain, 1000),
       plainText: finalPlain,
-      units: String(s5.units || '').trim().slice(0, 80),
-      domainOrRestrictions: String(s5.domainOrRestrictions || '').trim().slice(0, 300),
+      units: cleanField(s5.units, 80),
+      domainOrRestrictions: cleanField(s5.domainOrRestrictions, 300),
     },
     step6Verification: {
       method: verificationMethod,
-      checkLatex: String(s6.checkLatex || '').trim().slice(0, 1500),
+      checkLatex: cleanLatexBlock(s6.checkLatex, 1500),
       passed: verificationPassed,
       verifiedByEngine,
       note: verificationNote,
     },
-    step7EasyExplanation: String(parsed.step7EasyExplanation || '').trim().slice(0, 1800),
+    step7EasyExplanation: cleanLatexBlock(parsed.step7EasyExplanation, 1800),
     alternativeMethod,
     engineVerification: engine,
     mode,

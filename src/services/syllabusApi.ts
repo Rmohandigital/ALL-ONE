@@ -1,4 +1,5 @@
 import { auth } from '../firebase/config';
+import { buildApiUrl, resolveApiBase } from './apiUrl';
 import type {
   AIProviderStatus,
   ProgrammeId,
@@ -18,12 +19,34 @@ async function getAuthHeader(): Promise<Record<string, string>> {
   return { Authorization: `Bearer ${token}` };
 }
 
-const API_BASE = (import.meta.env.VITE_API_BASE_URL || '').trim().replace(/\/+$/, '');
-const apiUrl = (route: string) => `${API_BASE}${route}`;
+function getPageOrigin(): string | undefined {
+  return typeof window !== 'undefined' ? window.location.origin : undefined;
+}
+
+function apiUrl(route: string): string {
+  return buildApiUrl(route, import.meta.env.VITE_API_BASE_URL, getPageOrigin());
+}
+
+async function apiFetch(route: string, init?: RequestInit): Promise<Response> {
+  const resolvedUrl = apiUrl(route);
+  const usingExternalBase = Boolean(resolveApiBase(import.meta.env.VITE_API_BASE_URL, getPageOrigin()));
+  try {
+    return await fetch(resolvedUrl, init);
+  } catch (err) {
+    // If an external VITE_API_BASE_URL fails at network level, fall back cleanly to same-origin /api/*
+    if (usingExternalBase && route.startsWith('/api/')) {
+      return await fetch(route, init);
+    }
+    const detail = err instanceof Error ? err.message : 'Network request failed';
+    throw new Error(
+      `Could not reach the ALL ONE backend (${detail}). Please check your internet connection or ensure the backend server is running.`
+    );
+  }
+}
 
 export async function fetchAIProviderStatus(): Promise<AIProviderStatus> {
   try {
-    const res = await fetch(apiUrl('/api/health'));
+    const res = await apiFetch('/api/health');
     if (!res.ok) {
       throw new Error(`Status check returned HTTP ${res.status}`);
     }
@@ -73,7 +96,7 @@ export async function extractSyllabusWithAI(params: {
   formData.append('semester', String(params.semester));
   formData.append('academicYear', String(params.academicYear));
 
-  const res = await fetch(apiUrl('/api/syllabus/extract'), {
+  const res = await apiFetch('/api/syllabus/extract', {
     method: 'POST',
     headers,
     body: formData,
@@ -120,7 +143,7 @@ export async function generateUnitStudyContentWithAI(input: {
   topics: { title: string; content: string; subtopics?: string[] }[];
 }): Promise<GeneratedStudyMaterialResponse> {
   const authHeaders = await getAuthHeader();
-  const res = await fetch(apiUrl('/api/syllabus/generate-study-content'), {
+  const res = await apiFetch('/api/syllabus/generate-study-content', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -192,7 +215,7 @@ export async function askAITopicAnswer(input: {
   }
 
   const authHeaders = await getAuthHeader();
-  const res = await fetch(apiUrl('/api/ai/topic-answer'), {
+  const res = await apiFetch('/api/ai/topic-answer', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -236,7 +259,7 @@ export async function generateUnitGuideForStudent(input: {
   if (cached) return { ...cached, elapsedMs: 0 };
 
   const authHeaders = await getAuthHeader();
-  const res = await fetch(apiUrl('/api/ai/unit-guide'), {
+  const res = await apiFetch('/api/ai/unit-guide', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -287,7 +310,7 @@ export async function solveMathProblemWithAI(input: {
   followUpContext?: string;
 }): Promise<MathSolutionPayload> {
   const authHeaders = await getAuthHeader();
-  const res = await fetch(apiUrl('/api/math/solve'), {
+  const res = await apiFetch('/api/math/solve', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -313,7 +336,7 @@ export async function extractMathPdfWithAI(file: File): Promise<MathPdfExtractio
   const formData = new FormData();
   formData.append('pdf', file);
 
-  const res = await fetch(apiUrl('/api/math/extract-pdf'), {
+  const res = await apiFetch('/api/math/extract-pdf', {
     method: 'POST',
     headers: authHeaders,
     body: formData,
@@ -336,7 +359,7 @@ export async function recognizeMathImageWithAI(file: File): Promise<MathImageRec
   const formData = new FormData();
   formData.append('image', file);
 
-  const res = await fetch(apiUrl('/api/math/recognize-image'), {
+  const res = await apiFetch('/api/math/recognize-image', {
     method: 'POST',
     headers: authHeaders,
     body: formData,

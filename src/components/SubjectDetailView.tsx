@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Bookmark,
@@ -7,17 +7,19 @@ import {
   Calculator,
   CheckCircle2,
   Circle,
-  Columns2,
   ExternalLink,
   FileText,
   HelpCircle,
   Loader2,
   Maximize2,
+  Minimize2,
+  Minus,
   Moon,
   Send,
   Sparkles,
   Star,
   Sun,
+  Trash2,
   X,
 } from 'lucide-react';
 import { MathText } from './MathText';
@@ -45,10 +47,26 @@ import type {
 } from '../types/academic';
 
 type SubjectTab = 'syllabus' | 'ai-guide' | 'important-topics' | 'questions' | 'papers' | 'materials';
-type AIPanelMode = 'closed' | 'half' | 'full';
+type AIPanelMode = 'closed' | 'compact' | 'minimized' | 'expanded';
 type AIPanelTarget =
   | { kind: 'topic'; unit: Unit; topic: Topic }
   | { kind: 'unit'; unit: Unit };
+
+interface AIMessageCard {
+  id: string;
+  kind: 'topic' | 'custom' | 'unit';
+  subjectId: string;
+  unitId: string;
+  unitNumber: number;
+  unitTitle: string;
+  topicId?: string;
+  topicTitle?: string;
+  questionText?: string;
+  loading: boolean;
+  error?: string;
+  topicData?: TopicAnswerResponse;
+  unitData?: GeneratedStudyMaterialResponse;
+}
 
 interface SubjectDetailViewProps {
   subject: Subject;
@@ -92,21 +110,27 @@ export function SubjectDetailView({
   const [selectedUnitId, setSelectedUnitId] = useState<string>('');
   const [revealedAnswers, setRevealedAnswers] = useState<Record<string, boolean>>({});
 
-  // Full-screen half/full split AI interface state
-  const [aiPanelMode, setAiPanelMode] = useState<AIPanelMode>('half');
+  // Compact floating Ask AI panel state — MUST default to 'closed' (never auto-open full screen)
+  const [aiPanelMode, setAiPanelMode] = useState<AIPanelMode>('closed');
   const [aiTarget, setAiTarget] = useState<AIPanelTarget | null>(null);
   const [aiInput, setAiInput] = useState('');
+  const [aiMessages, setAiMessages] = useState<AIMessageCard[]>([]);
   const aiScrollRef = useRef<HTMLDivElement>(null);
+  const aiInputRef = useRef<HTMLInputElement>(null);
+  const messageSeqRef = useRef(0);
 
-  // Cached & live AI answers
-  const [topicAnswers, setTopicAnswers] = useState<Record<string, TopicAnswerResponse>>({});
-  const [customTopicAnswers, setCustomTopicAnswers] = useState<Record<string, TopicAnswerResponse>>({});
-  const [topicLoading, setTopicLoading] = useState<Record<string, boolean>>({});
-  const [topicErrors, setTopicErrors] = useState<Record<string, string>>({});
-
+  // Unit guide generation state (independent from chat history)
   const [localUnitGuides, setLocalUnitGuides] = useState<Record<string, GeneratedStudyMaterialResponse>>({});
   const [unitGuideLoading, setUnitGuideLoading] = useState<Record<string, boolean>>({});
   const [unitGuideError, setUnitGuideError] = useState<Record<string, string>>({});
+
+  // Reset AI target/context safely when switching to a different subject
+  useEffect(() => {
+    setAiTarget(null);
+    setAiInput('');
+    setAiMessages([]);
+    setAiPanelMode('closed');
+  }, [subject.subjectId]);
 
   const isUnitTab =
     activeTab === 'syllabus' ||
@@ -194,28 +218,75 @@ export function SubjectDetailView({
     return `${(ms / 1000).toFixed(1)}s`;
   };
 
-  const scrollAIToTop = () => {
+  const nextMessageId = (prefix: string) => {
+    messageSeqRef.current += 1;
+    return `${prefix}-${subject.subjectId}-${messageSeqRef.current}-${Date.now()}`;
+  };
+
+  const scrollAIToBottom = () => {
     requestAnimationFrame(() => {
-      aiScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+      const el = aiScrollRef.current;
+      if (el) el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
     });
+  };
+
+  const openFloatingPanel = () => {
+    setAiPanelMode((prev) => (prev === 'expanded' ? 'expanded' : 'compact'));
+    requestAnimationFrame(() => aiInputRef.current?.focus());
   };
 
   const openTopicInAIPanel = async (unit: Unit, topic: Topic) => {
     setAiTarget({ kind: 'topic', unit, topic });
-    if (aiPanelMode === 'closed') setAiPanelMode('half');
-    scrollAIToTop();
+    openFloatingPanel();
 
     const tid = topic.topicId;
-    setTopicErrors((prev) => ({ ...prev, [tid]: '' }));
-
-    if (topicAnswers[tid]) return;
-    const cached = getCachedTopicAnswer(tid);
-    if (cached) {
-      setTopicAnswers((prev) => ({ ...prev, [tid]: { ...cached, elapsedMs: 0 } }));
+    const existing = aiMessages.find((m) => m.kind === 'topic' && m.topicId === tid && !m.error);
+    if (existing) {
+      requestAnimationFrame(() => {
+        const node = document.getElementById(`ai-card-${existing.id}`);
+        node?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      });
       return;
     }
 
-    setTopicLoading((prev) => ({ ...prev, [tid]: true }));
+    const cached = getCachedTopicAnswer(tid);
+    const cardId = nextMessageId('topic');
+    if (cached) {
+      setAiMessages((prev) => [
+        ...prev,
+        {
+          id: cardId,
+          kind: 'topic',
+          subjectId: subject.subjectId,
+          unitId: unit.unitId,
+          unitNumber: unit.unitNumber,
+          unitTitle: unit.title,
+          topicId: tid,
+          topicTitle: topic.title,
+          loading: false,
+          topicData: { ...cached, elapsedMs: 0 },
+        },
+      ]);
+      scrollAIToBottom();
+      return;
+    }
+
+    setAiMessages((prev) => [
+      ...prev,
+      {
+        id: cardId,
+        kind: 'topic',
+        subjectId: subject.subjectId,
+        unitId: unit.unitId,
+        unitNumber: unit.unitNumber,
+        unitTitle: unit.title,
+        topicId: tid,
+        topicTitle: topic.title,
+        loading: true,
+      },
+    ]);
+    scrollAIToBottom();
+
     try {
       const answer = await askAITopicAnswer({
         topicId: tid,
@@ -228,14 +299,16 @@ export function SubjectDetailView({
         topicContent: topic.content,
         subtopics: topic.subtopics,
       });
-      setTopicAnswers((prev) => ({ ...prev, [tid]: answer }));
+      setAiMessages((prev) =>
+        prev.map((m) => (m.id === cardId ? { ...m, loading: false, topicData: answer } : m))
+      );
+      scrollAIToBottom();
     } catch (err) {
-      setTopicErrors((prev) => ({
-        ...prev,
-        [tid]: err instanceof Error ? err.message : 'Could not fetch AI answer. Please try again.',
-      }));
-    } finally {
-      setTopicLoading((prev) => ({ ...prev, [tid]: false }));
+      const message = err instanceof Error ? err.message : 'Could not fetch AI answer. Please try again.';
+      setAiMessages((prev) =>
+        prev.map((m) => (m.id === cardId ? { ...m, loading: false, error: message } : m))
+      );
+      scrollAIToBottom();
     }
   };
 
@@ -244,11 +317,10 @@ export function SubjectDetailView({
     if (!q) return;
     if (customText === undefined) setAiInput('');
 
-    // Determine target topic/unit automatically if none selected yet
-    let targetUnit = aiTarget?.unit || activeUnit || units[0];
+    const targetUnit = aiTarget?.unit || activeUnit || units[0];
     if (!targetUnit) return;
-    const fallbackTopic: Topic =
-      aiTarget?.kind === 'topic'
+    const targetTopic: Topic =
+      aiTarget?.kind === 'topic' && aiTarget.unit.unitId === targetUnit.unitId
         ? aiTarget.topic
         : (topicsByUnit[targetUnit.unitId] || [])[0] || {
             topicId: `${targetUnit.unitId}-general`,
@@ -261,51 +333,96 @@ export function SubjectDetailView({
             orderIndex: 0,
           };
 
-    setAiTarget({ kind: 'topic', unit: targetUnit, topic: fallbackTopic });
-    if (aiPanelMode === 'closed') setAiPanelMode('half');
-    scrollAIToTop();
+    setAiTarget({ kind: 'topic', unit: targetUnit, topic: targetTopic });
+    openFloatingPanel();
 
-    const tid = fallbackTopic.topicId;
-    setTopicErrors((prev) => ({ ...prev, [tid]: '' }));
-    setTopicLoading((prev) => ({ ...prev, [tid]: true }));
+    const cardId = nextMessageId('custom');
+    setAiMessages((prev) => [
+      ...prev,
+      {
+        id: cardId,
+        kind: 'custom',
+        subjectId: subject.subjectId,
+        unitId: targetUnit.unitId,
+        unitNumber: targetUnit.unitNumber,
+        unitTitle: targetUnit.title,
+        topicId: targetTopic.topicId,
+        topicTitle: targetTopic.title,
+        questionText: q,
+        loading: true,
+      },
+    ]);
+    scrollAIToBottom();
+
     try {
       const answer = await askAITopicAnswer({
-        topicId: tid,
+        topicId: targetTopic.topicId,
         programmeName: subject.programmeId === 'btech' ? 'B.Tech (JNTUH)' : 'Degree (Osmania CBCS)',
         subjectName: subject.name,
         subjectCode: subject.code,
         unitNumber: targetUnit.unitNumber,
         unitTitle: targetUnit.title,
-        topicTitle: fallbackTopic.title,
-        topicContent: fallbackTopic.content,
-        subtopics: fallbackTopic.subtopics,
+        topicTitle: targetTopic.title,
+        topicContent: targetTopic.content,
+        subtopics: targetTopic.subtopics,
         question: q,
       });
-      setCustomTopicAnswers((prev) => ({ ...prev, [tid]: answer }));
+      setAiMessages((prev) =>
+        prev.map((m) => (m.id === cardId ? { ...m, loading: false, topicData: answer } : m))
+      );
+      scrollAIToBottom();
     } catch (err) {
-      setTopicErrors((prev) => ({
-        ...prev,
-        [tid]: err instanceof Error ? err.message : 'Could not answer your question right now.',
-      }));
-    } finally {
-      setTopicLoading((prev) => ({ ...prev, [tid]: false }));
+      const message = err instanceof Error ? err.message : 'Could not answer your question right now.';
+      setAiMessages((prev) =>
+        prev.map((m) => (m.id === cardId ? { ...m, loading: false, error: message } : m))
+      );
+      scrollAIToBottom();
     }
   };
 
   const handleGenerateUnitGuide = async (unit: Unit) => {
     setAiTarget({ kind: 'unit', unit });
-    if (aiPanelMode === 'closed') setAiPanelMode('half');
-    scrollAIToTop();
+    openFloatingPanel();
 
     const uid = unit.unitId;
     setUnitGuideError((prev) => ({ ...prev, [uid]: '' }));
     const cached = getCachedUnitGuide(uid);
+    const cardId = nextMessageId('unit');
+
     if (cached) {
       setLocalUnitGuides((prev) => ({ ...prev, [uid]: { ...cached, elapsedMs: 0 } }));
+      setAiMessages((prev) => [
+        ...prev,
+        {
+          id: cardId,
+          kind: 'unit',
+          subjectId: subject.subjectId,
+          unitId: uid,
+          unitNumber: unit.unitNumber,
+          unitTitle: unit.title,
+          loading: false,
+          unitData: { ...cached, elapsedMs: 0 },
+        },
+      ]);
+      scrollAIToBottom();
       return;
     }
 
     setUnitGuideLoading((prev) => ({ ...prev, [uid]: true }));
+    setAiMessages((prev) => [
+      ...prev,
+      {
+        id: cardId,
+        kind: 'unit',
+        subjectId: subject.subjectId,
+        unitId: uid,
+        unitNumber: unit.unitNumber,
+        unitTitle: unit.title,
+        loading: true,
+      },
+    ]);
+    scrollAIToBottom();
+
     try {
       const topics = topicsByUnit[uid] || [];
       const generated = await generateUnitGuideForStudent({
@@ -324,35 +441,31 @@ export function SubjectDetailView({
         })),
       });
       setLocalUnitGuides((prev) => ({ ...prev, [uid]: generated }));
+      setAiMessages((prev) =>
+        prev.map((m) => (m.id === cardId ? { ...m, loading: false, unitData: generated } : m))
+      );
+      scrollAIToBottom();
     } catch (err) {
-      setUnitGuideError((prev) => ({
-        ...prev,
-        [uid]: err instanceof Error ? err.message : 'Could not generate AI unit guide.',
-      }));
+      const msg = err instanceof Error ? err.message : 'Could not generate AI unit guide.';
+      setUnitGuideError((prev) => ({ ...prev, [uid]: msg }));
+      setAiMessages((prev) =>
+        prev.map((m) => (m.id === cardId ? { ...m, loading: false, error: msg } : m))
+      );
+      scrollAIToBottom();
     } finally {
       setUnitGuideLoading((prev) => ({ ...prev, [uid]: false }));
     }
   };
 
-  // Resolve currently displayed AI panel data
-  const activeTopicTarget = aiTarget?.kind === 'topic' ? aiTarget : null;
-  const activeUnitGuideTarget = aiTarget?.kind === 'unit' ? aiTarget : null;
-
-  const panelTopicId = activeTopicTarget?.topic.topicId || '';
-  const panelTopicLoading = panelTopicId ? Boolean(topicLoading[panelTopicId]) : false;
-  const panelTopicError = panelTopicId ? topicErrors[panelTopicId] : '';
-  const panelTopicCustom = panelTopicId ? customTopicAnswers[panelTopicId] : undefined;
-  const panelTopicBase = panelTopicId
-    ? topicAnswers[panelTopicId] || getCachedTopicAnswer(panelTopicId) || undefined
-    : undefined;
-  const panelTopicData = panelTopicCustom || panelTopicBase;
-
-  const panelUnitId = activeUnitGuideTarget?.unit.unitId || '';
-  const panelUnitLoading = panelUnitId ? Boolean(unitGuideLoading[panelUnitId]) : false;
-  const panelUnitError = panelUnitId ? unitGuideError[panelUnitId] : '';
-  const panelUnitData = panelUnitId
-    ? localUnitGuides[panelUnitId] || getCachedUnitGuide(panelUnitId) || undefined
-    : undefined;
+  const anyAIMessageLoading = aiMessages.some((m) => m.loading);
+  const currentAIContextLabel =
+    aiTarget?.kind === 'topic'
+      ? `Unit ${aiTarget.unit.unitNumber} · ${aiTarget.topic.title}`
+      : aiTarget?.kind === 'unit'
+        ? `Unit ${aiTarget.unit.unitNumber}: ${aiTarget.unit.title}`
+        : activeUnit
+          ? `Unit ${activeUnit.unitNumber}: ${activeUnit.title}`
+          : subject.name;
 
   const tabs: { id: SubjectTab; label: string; count?: number }[] = [
     { id: 'syllabus', label: 'Units & Syllabus', count: units.length },
@@ -363,8 +476,9 @@ export function SubjectDetailView({
     { id: 'materials', label: 'Study Materials', count: materials.length },
   ];
 
+  const isAIPanelOpen = aiPanelMode === 'compact' || aiPanelMode === 'expanded';
   const showAIPanel = aiPanelMode !== 'closed';
-  const showContentPane = aiPanelMode !== 'full';
+  const showContentPane = true;
 
   return (
     <div className="fixed inset-0 z-40 flex flex-col bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
@@ -444,15 +558,17 @@ export function SubjectDetailView({
 
             <button
               type="button"
-              onClick={() => setAiPanelMode((m) => (m === 'closed' ? 'half' : 'closed'))}
+              onClick={() =>
+                setAiPanelMode((m) => (m === 'closed' || m === 'minimized' ? 'compact' : 'closed'))
+              }
               className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
-                showAIPanel
+                isAIPanelOpen
                   ? 'bg-blue-700 hover:bg-blue-800 text-white'
                   : 'bg-blue-600 hover:bg-blue-700 text-white'
               }`}
             >
               <Sparkles className="w-3.5 h-3.5" />
-              <span>{showAIPanel ? 'Hide AI' : 'Open AI Panel'}</span>
+              <span>{isAIPanelOpen ? 'Hide AI' : 'Ask AI'}</span>
             </button>
           </div>
         </div>
@@ -562,15 +678,9 @@ export function SubjectDetailView({
 
           {/* Split Area: Content Half (Left) + AI Tutor Half (Right) */}
           <div className="flex-1 flex min-w-0 min-h-0 overflow-hidden relative">
-            {/* Content Scrollable Pane */}
+            {/* Content Scrollable Pane — ALWAYS full width so subject & unit stay visible underneath floating Ask AI */}
             {showContentPane && (
-              <div
-                className={`min-w-0 h-full overflow-y-auto p-4 sm:p-5 space-y-4 ${
-                  showAIPanel
-                    ? 'w-full lg:w-1/2 lg:border-r lg:border-slate-200 dark:lg:border-slate-700'
-                    : 'w-full'
-                }`}
-              >
+              <div className="min-w-0 w-full h-full overflow-y-auto p-4 sm:p-5 pb-24 space-y-4">
                 {/* Mobile Unit Selector Pills */}
                 {isUnitTab && units.length > 0 && (
                   <div className="lg:hidden flex items-center gap-1.5 overflow-x-auto pb-1">
@@ -650,7 +760,7 @@ export function SubjectDetailView({
 
                       <div className="space-y-3">
                         <p className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400 px-1">
-                          Topics ({activeTopics.length}) — Click AI Answer to open in the right panel
+                          Topics ({activeTopics.length}) — Click AI Answer to open the floating Ask AI assistant
                         </p>
                         {activeTopics.map((topic) => {
                           const done = completedSet.has(topic.topicId);
@@ -728,7 +838,7 @@ export function SubjectDetailView({
                   <div className="space-y-4">
                     <div className="rounded-xl border border-blue-200 dark:border-blue-800 bg-blue-50/70 dark:bg-slate-900 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                       <p className="text-xs text-slate-700 dark:text-slate-300">
-                        <strong>Instant AI Study Guides:</strong> Generate complete unit notes, verified math solutions, and exam Q&A right inside the split AI panel.
+                        <strong>Instant AI Study Guides:</strong> Generate complete unit notes, verified math solutions, and exam Q&A inside the floating Ask AI panel.
                       </p>
                       {activeUnit && (
                         <button
@@ -921,7 +1031,7 @@ export function SubjectDetailView({
                         <div className="text-center py-8">
                           <HelpCircle className="w-8 h-8 text-slate-400 mx-auto mb-2" />
                           <p className="text-sm text-slate-600 dark:text-slate-300">
-                            Use the AI Panel on the right to generate exam questions and solved math problems anytime.
+                            Click Ask AI in the bottom-right corner to generate exam questions and solved math problems anytime.
                           </p>
                         </div>
                       ) : (
@@ -1040,304 +1150,364 @@ export function SubjectDetailView({
               </div>
             )}
 
-            {/* Right-Side HALF-SCREEN AI Interface (Expands to Full or Full-Screen Sheet on Mobile) */}
-            {showAIPanel && (
+            {/* Floating Ask AI Launcher (when closed) */}
+            {!showAIPanel && (
+              <button
+                type="button"
+                onClick={openFloatingPanel}
+                aria-label="Open Ask AI assistant"
+                className="fixed bottom-5 right-5 z-50 inline-flex items-center gap-2 rounded-full bg-blue-600 hover:bg-blue-700 text-white px-4 py-2.5 text-sm font-semibold shadow-lg transition-colors"
+              >
+                <Sparkles className="w-4 h-4" />
+                <span>Ask AI</span>
+              </button>
+            )}
+
+            {/* Minimized Ask AI Bar */}
+            {aiPanelMode === 'minimized' && (
+              <div
+                role="region"
+                aria-label="Minimized Ask AI assistant"
+                className="fixed bottom-5 right-5 z-50 flex items-center gap-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 py-2 shadow-xl max-w-[calc(100vw-2rem)]"
+              >
+                <Sparkles className="w-4 h-4 text-blue-600 shrink-0" />
+                <button
+                  type="button"
+                  onClick={openFloatingPanel}
+                  className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate max-w-[200px] text-left"
+                >
+                  Ask AI · {currentAIContextLabel}
+                </button>
+                <button
+                  type="button"
+                  onClick={openFloatingPanel}
+                  aria-label="Restore Ask AI panel"
+                  title="Restore Ask AI"
+                  className="inline-flex items-center justify-center w-7 h-7 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200"
+                >
+                  <Maximize2 className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAiPanelMode('closed')}
+                  aria-label="Close Ask AI panel"
+                  title="Close Ask AI"
+                  className="inline-flex items-center justify-center w-7 h-7 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+
+            {/* Compact Floating Ask AI Assistant Panel (never auto-opens full screen) */}
+            {isAIPanelOpen && (
               <section
-                aria-label="AI Tutor Panel"
-                className={`flex flex-col bg-white dark:bg-slate-900 h-full overflow-hidden ${
-                  aiPanelMode === 'full'
-                    ? 'w-full'
-                    : 'fixed inset-0 z-50 lg:static lg:z-auto lg:w-1/2'
+                aria-label="Ask AI Assistant"
+                className={`fixed z-50 flex flex-col bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-2xl shadow-2xl overflow-hidden ${
+                  aiPanelMode === 'expanded'
+                    ? 'inset-3 sm:inset-6'
+                    : 'inset-x-2 bottom-2 sm:inset-x-auto sm:bottom-5 sm:right-5 sm:w-[400px] sm:max-w-[calc(100vw-2rem)] h-[min(560px,82dvh)] sm:h-[min(580px,calc(100dvh-5rem))] max-h-[82dvh] sm:max-h-[600px]'
                 }`}
               >
-                {/* AI Panel Header */}
-                <div className="shrink-0 flex items-center justify-between gap-3 px-4 py-3 border-b border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80">
+                {/* Header */}
+                <div className="shrink-0 flex items-center justify-between gap-2 px-3.5 py-2.5 border-b border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800">
                   <div className="min-w-0">
                     <p className="text-[11px] font-semibold uppercase tracking-wide text-blue-600 dark:text-blue-400 flex items-center gap-1.5">
-                      <Sparkles className="w-3.5 h-3.5" />
-                      <span>
-                        AI Tutor · {aiPanelMode === 'full' ? 'Full Screen' : 'Half Screen'}
-                      </span>
+                      <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate">Ask AI · {subject.code || subject.name}</span>
                     </p>
-                    <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100 truncate">
-                      {activeTopicTarget
-                        ? activeTopicTarget.topic.title
-                        : activeUnitGuideTarget
-                          ? `Unit ${activeUnitGuideTarget.unit.unitNumber}: ${activeUnitGuideTarget.unit.title}`
-                          : activeUnit
-                            ? `Unit ${activeUnit.unitNumber}: ${activeUnit.title}`
-                            : subject.name}
+                    <h2 className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
+                      {currentAIContextLabel}
                     </h2>
                   </div>
 
-                  <div className="flex items-center gap-1.5 shrink-0">
+                  <div className="flex items-center gap-1 shrink-0">
+                    {aiMessages.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setAiMessages([])}
+                        aria-label="Clear conversation"
+                        title="Clear conversation"
+                        className="inline-flex items-center justify-center w-7 h-7 rounded-lg border border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
                     <button
                       type="button"
-                      onClick={() => setAiPanelMode((m) => (m === 'full' ? 'half' : 'full'))}
-                      title={aiPanelMode === 'full' ? 'Switch to Half Screen' : 'Expand Full Screen'}
-                      className="hidden lg:inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200"
+                      onClick={() => setAiPanelMode('minimized')}
+                      aria-label="Minimize AI panel"
+                      title="Minimize"
+                      className="inline-flex items-center justify-center w-7 h-7 rounded-lg border border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200"
                     >
-                      {aiPanelMode === 'full' ? (
-                        <>
-                          <Columns2 className="w-3.5 h-3.5" />
-                          <span>Half</span>
-                        </>
+                      <Minus className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setAiPanelMode((m) => (m === 'expanded' ? 'compact' : 'expanded'))}
+                      aria-label={aiPanelMode === 'expanded' ? 'Restore compact size' : 'Expand AI panel'}
+                      title={aiPanelMode === 'expanded' ? 'Compact size' : 'Expand'}
+                      className="hidden sm:inline-flex items-center justify-center w-7 h-7 rounded-lg border border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200"
+                    >
+                      {aiPanelMode === 'expanded' ? (
+                        <Minimize2 className="w-3.5 h-3.5" />
                       ) : (
-                        <>
-                          <Maximize2 className="w-3.5 h-3.5" />
-                          <span>Full</span>
-                        </>
+                        <Maximize2 className="w-3.5 h-3.5" />
                       )}
                     </button>
                     <button
                       type="button"
                       onClick={() => setAiPanelMode('closed')}
                       aria-label="Close AI panel"
-                      className="inline-flex items-center justify-center w-8 h-8 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200"
+                      title="Close"
+                      className="inline-flex items-center justify-center w-7 h-7 rounded-lg border border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200"
                     >
-                      <X className="w-4 h-4" />
+                      <X className="w-3.5 h-3.5" />
                     </button>
                   </div>
                 </div>
 
-                {/* AI Scrollable Content Area */}
-                <div ref={aiScrollRef} className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-4">
-                  {/* Loading State */}
-                  {(panelTopicLoading || panelUnitLoading) && (
-                    <div className="rounded-xl border border-blue-200 dark:border-blue-800 bg-blue-50/70 dark:bg-slate-800 p-5 flex items-center gap-3">
-                      <Loader2 className="w-5 h-5 animate-spin text-blue-600 shrink-0" />
-                      <div>
-                        <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                          Solving & verifying your answer...
-                        </p>
-                        <p className="text-xs text-slate-600 dark:text-slate-300">
-                          Math & numerical problems are checked step-by-step with textbook LaTeX formatting.
-                        </p>
+                {/* Scrollable Independent Message / Answer Cards */}
+                <div ref={aiScrollRef} className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden p-3.5 space-y-4">
+                  {aiMessages.length === 0 ? (
+                    <div className="h-full flex flex-col items-center justify-center text-center py-6 px-3 space-y-3">
+                      <div className="w-10 h-10 rounded-xl bg-blue-600 text-white flex items-center justify-center">
+                        <Sparkles className="w-5 h-5" />
                       </div>
-                    </div>
-                  )}
-
-                  {/* Error State */}
-                  {(panelTopicError || panelUnitError) && !panelTopicLoading && !panelUnitLoading && (
-                    <div className="rounded-xl border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-800 p-4 text-xs text-slate-800 dark:text-slate-200">
-                      {panelTopicError || panelUnitError}
-                    </div>
-                  )}
-
-                  {/* Topic Answer View */}
-                  {activeTopicTarget && !panelTopicLoading && panelTopicData && (
-                    <div className="space-y-4">
-                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
-                        <span>AI-Generated from Syllabus (Verified Math Format)</span>
-                        <span className="uppercase tabular-nums font-medium">
-                          {panelTopicData.providerUsed}
-                          {panelTopicData.elapsedMs !== undefined
-                            ? ` · ${formatElapsed(panelTopicData.elapsedMs)}`
-                            : ''}
-                        </span>
-                      </div>
-
-                      {panelTopicCustom && panelTopicData.directAnswer && (
-                        <div className="rounded-xl border border-blue-300 dark:border-blue-700 bg-blue-50/70 dark:bg-slate-800 p-4 space-y-1.5">
-                          <p className="text-xs font-semibold text-blue-700 dark:text-blue-400">
-                            Solved Answer
-                          </p>
-                          <MathText
-                            text={panelTopicData.directAnswer}
-                            className="text-sm text-slate-900 dark:text-slate-100"
-                          />
-                        </div>
-                      )}
-
-                      {panelTopicData.simpleExplanation && (
-                        <div className="space-y-1">
-                          <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
-                            Simple Explanation
-                          </h3>
-                          <MathText
-                            text={panelTopicData.simpleExplanation}
-                            className="text-sm text-slate-800 dark:text-slate-200"
-                          />
-                        </div>
-                      )}
-
-                      {panelTopicData.detailedAnswer && (
-                        <div className="space-y-1.5">
-                          <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
-                            Detailed Exam Answer & Steps
-                          </h3>
-                          <MathText
-                            text={panelTopicData.detailedAnswer}
-                            className="text-sm text-slate-800 dark:text-slate-200"
-                          />
-                        </div>
-                      )}
-
-                      {panelTopicData.keyPoints.length > 0 && (
-                        <div className="rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 p-4">
-                          <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400 mb-2">
-                            Key Formulae & Memory Points
-                          </h3>
-                          <ul className="space-y-1.5 text-sm text-slate-800 dark:text-slate-200 list-disc pl-5">
-                            {panelTopicData.keyPoints.map((kp, idx) => (
-                              <li key={idx}>
-                                <MathText text={kp} />
-                              </li>
-                            ))}
-                          </ul>
-                        </div>
-                      )}
-
-                      {panelTopicData.shortQA.length > 0 && (
-                        <div className="space-y-2">
-                          <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
-                            Short Q&A (2–3 Marks)
-                          </h3>
-                          {panelTopicData.shortQA.map((qa, idx) => (
-                            <div
-                              key={idx}
-                              className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 p-3.5"
-                            >
-                              <MathText text={`**Q${idx + 1}. ${qa.question}** (${qa.marks}M)`} className="text-xs sm:text-sm" />
-                              <MathText text={qa.answer} className="mt-1.5 text-xs sm:text-sm text-slate-700 dark:text-slate-300" />
-                            </div>
-                          ))}
-                        </div>
-                      )}
-
-                      {panelTopicData.longQA.length > 0 && (
-                        <div className="space-y-2">
-                          <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
-                            Long Q&A (5–10 Marks)
-                          </h3>
-                          {panelTopicData.longQA.map((qa, idx) => (
-                            <div
-                              key={idx}
-                              className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 p-3.5"
-                            >
-                              <MathText text={`**Q${idx + 1}. ${qa.question}** (${qa.marks}M)`} className="text-xs sm:text-sm" />
-                              <MathText text={qa.answerOutline} className="mt-1.5 text-xs sm:text-sm text-slate-700 dark:text-slate-300" />
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  )}
-
-                  {/* Full Unit Study Guide View */}
-                  {activeUnitGuideTarget && !panelUnitLoading && panelUnitData && (
-                    <div className="space-y-4">
-                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
-                        <span>Full Unit AI Study Guide</span>
-                        <span className="uppercase tabular-nums font-medium">
-                          {panelUnitData.providerUsed}
-                          {panelUnitData.elapsedMs !== undefined
-                            ? ` · ${formatElapsed(panelUnitData.elapsedMs)}`
-                            : ''}
-                        </span>
-                      </div>
-                      {panelUnitData.simpleExplanation && (
-                        <div>
-                          <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400 mb-1">
-                            Simple Overview
-                          </h3>
-                          <MathText text={panelUnitData.simpleExplanation} className="text-sm" />
-                        </div>
-                      )}
-                      {panelUnitData.detailedExplanation && (
-                        <div>
-                          <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400 mb-1">
-                            Detailed Notes
-                          </h3>
-                          <MathText text={panelUnitData.detailedExplanation} className="text-sm" />
-                        </div>
-                      )}
-                      {panelUnitData.revisionNotes && (
-                        <div className="rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 p-4">
-                          <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400 mb-1">
-                            Revision Notes
-                          </h3>
-                          <MathText text={panelUnitData.revisionNotes} className="text-sm" />
-                        </div>
-                      )}
-                      {panelUnitData.shortAnswerQuestions.map((qa, idx) => (
-                        <div
-                          key={`us-${idx}`}
-                          className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 p-3.5"
-                        >
-                          <MathText text={`**Q${idx + 1}. ${qa.question}** (${qa.marks}M)`} className="text-xs sm:text-sm" />
-                          <MathText text={qa.answer} className="mt-1.5 text-xs sm:text-sm text-slate-700 dark:text-slate-300" />
-                        </div>
-                      ))}
-                      {panelUnitData.longAnswerQuestions.map((qa, idx) => (
-                        <div
-                          key={`ul-${idx}`}
-                          className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 p-3.5"
-                        >
-                          <MathText text={`**L${idx + 1}. ${qa.question}** (${qa.marks}M)`} className="text-xs sm:text-sm" />
-                          <MathText text={qa.answerOutline} className="mt-1.5 text-xs sm:text-sm text-slate-700 dark:text-slate-300" />
-                        </div>
-                      ))}
-                    </div>
-                  )}
-
-                  {/* Clean Empty State with Quick Prompts */}
-                  {!aiTarget && !panelTopicLoading && !panelUnitLoading && (
-                    <div className="h-full flex flex-col items-center justify-center text-center py-8 px-4 space-y-4">
-                      <div className="w-12 h-12 rounded-xl bg-blue-600 text-white flex items-center justify-center">
-                        <Sparkles className="w-6 h-6" />
-                      </div>
-                      <div className="space-y-1 max-w-sm">
-                        <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">
-                          Half-Screen AI Study Tutor
+                      <div className="space-y-1 max-w-xs">
+                        <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                          ALL ONE Study Assistant
                         </h3>
                         <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-                          Click <strong>AI Answer</strong> on any topic to the left, or paste any maths/numerical problem below for verified step-by-step LaTeX solutions.
+                          Ask a doubt or paste any maths problem for step-by-step LaTeX solutions tied to{' '}
+                          <strong>{currentAIContextLabel}</strong>.
                         </p>
                       </div>
-                      <div className="flex flex-wrap justify-center gap-2 max-w-md">
+                      <div className="flex flex-wrap justify-center gap-1.5 max-w-sm">
                         {[
-                          'Explain this unit in simple steps',
-                          'Give a solved exam problem with verification',
-                          'List key formulas for revision',
+                          'Explain this unit simply',
+                          'Solve a sample exam problem',
+                          'List key formulas',
                         ].map((promptText) => (
                           <button
                             key={promptText}
                             type="button"
                             onClick={() => askCustomAIQuestion(promptText)}
-                            className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-800 hover:border-blue-600 text-xs font-medium text-slate-700 dark:text-slate-200"
+                            className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-800 hover:border-blue-600 text-[11px] font-medium text-slate-700 dark:text-slate-200"
                           >
                             {promptText}
                           </button>
                         ))}
                       </div>
                     </div>
+                  ) : (
+                    aiMessages.map((msg) => (
+                      <article
+                        key={msg.id}
+                        id={`ai-card-${msg.id}`}
+                        className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/60 overflow-hidden"
+                      >
+                        {/* Independent Question / Context Header */}
+                        <div className="px-3 py-2 border-b border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <p className="text-[10px] font-semibold uppercase tracking-wide text-blue-600 dark:text-blue-400 truncate">
+                              Unit {msg.unitNumber}
+                              {msg.topicTitle ? ` · ${msg.topicTitle}` : ` · ${msg.unitTitle}`}
+                            </p>
+                            {msg.questionText && (
+                              <p className="mt-0.5 text-xs font-semibold text-slate-900 dark:text-slate-100 break-words">
+                                {msg.questionText}
+                              </p>
+                            )}
+                          </div>
+                          {(msg.topicData || msg.unitData) && (
+                            <span className="text-[10px] uppercase font-medium text-slate-500 dark:text-slate-400 tabular-nums shrink-0">
+                              {(msg.topicData?.providerUsed || msg.unitData?.providerUsed)}
+                              {(msg.topicData?.elapsedMs ?? msg.unitData?.elapsedMs) !== undefined
+                                ? ` · ${formatElapsed(msg.topicData?.elapsedMs ?? msg.unitData?.elapsedMs)}`
+                                : ''}
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="p-3 space-y-3 min-w-0 overflow-x-hidden">
+                          {msg.loading && (
+                            <div className="flex items-center gap-2.5 py-2">
+                              <Loader2 className="w-4 h-4 animate-spin text-blue-600 shrink-0" />
+                              <p className="text-xs text-slate-700 dark:text-slate-200">
+                                Preparing step-by-step solution...
+                              </p>
+                            </div>
+                          )}
+
+                          {!msg.loading && msg.error && (
+                            <div className="rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 p-2.5 text-xs text-slate-800 dark:text-slate-200 break-words">
+                              {msg.error}
+                            </div>
+                          )}
+
+                          {!msg.loading && msg.topicData && (
+                            <div className="space-y-3">
+                              {msg.kind === 'custom' && msg.topicData.directAnswer && (
+                                <div className="rounded-lg border border-blue-200 dark:border-blue-700 bg-blue-50/70 dark:bg-slate-900 p-3 space-y-1">
+                                  <MathText
+                                    text={msg.topicData.directAnswer}
+                                    className="text-xs sm:text-sm text-slate-900 dark:text-slate-100"
+                                  />
+                                </div>
+                              )}
+
+                              {msg.topicData.simpleExplanation && (
+                                <div className="space-y-1">
+                                  <h3 className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                                    Simple Explanation
+                                  </h3>
+                                  <MathText
+                                    text={msg.topicData.simpleExplanation}
+                                    className="text-xs sm:text-sm text-slate-800 dark:text-slate-200"
+                                  />
+                                </div>
+                              )}
+
+                              {msg.topicData.detailedAnswer && (
+                                <div className="space-y-1">
+                                  <h3 className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                                    Detailed Answer
+                                  </h3>
+                                  <MathText
+                                    text={msg.topicData.detailedAnswer}
+                                    className="text-xs sm:text-sm text-slate-800 dark:text-slate-200"
+                                  />
+                                </div>
+                              )}
+
+                              {msg.topicData.keyPoints.length > 0 && (
+                                <div className="rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 p-2.5">
+                                  <h3 className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400 mb-1.5">
+                                    Key Formulae & Points
+                                  </h3>
+                                  <ul className="space-y-1 text-xs text-slate-800 dark:text-slate-200 list-disc pl-4">
+                                    {msg.topicData.keyPoints.map((kp, idx) => (
+                                      <li key={idx}>
+                                        <MathText text={kp} />
+                                      </li>
+                                    ))}
+                                  </ul>
+                                </div>
+                              )}
+
+                              {msg.topicData.shortQA.length > 0 && (
+                                <div className="space-y-2">
+                                  <h3 className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                                    Short Q&A
+                                  </h3>
+                                  {msg.topicData.shortQA.map((qa, idx) => (
+                                    <div
+                                      key={idx}
+                                      className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-2.5 space-y-1"
+                                    >
+                                      <MathText text={`**Q${idx + 1}. ${qa.question}** (${qa.marks}M)`} className="text-xs" />
+                                      <MathText text={qa.answer} className="text-xs text-slate-700 dark:text-slate-300" />
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+
+                              {msg.topicData.longQA.length > 0 && (
+                                <div className="space-y-2">
+                                  <h3 className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                                    Long Q&A
+                                  </h3>
+                                  {msg.topicData.longQA.map((qa, idx) => (
+                                    <div
+                                      key={idx}
+                                      className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-2.5 space-y-1"
+                                    >
+                                      <MathText text={`**Q${idx + 1}. ${qa.question}** (${qa.marks}M)`} className="text-xs" />
+                                      <MathText text={qa.answerOutline} className="text-xs text-slate-700 dark:text-slate-300" />
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          )}
+
+                          {!msg.loading && msg.unitData && (
+                            <div className="space-y-3">
+                              {msg.unitData.simpleExplanation && (
+                                <div>
+                                  <h3 className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400 mb-1">
+                                    Simple Overview
+                                  </h3>
+                                  <MathText text={msg.unitData.simpleExplanation} className="text-xs sm:text-sm" />
+                                </div>
+                              )}
+                              {msg.unitData.detailedExplanation && (
+                                <div>
+                                  <h3 className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400 mb-1">
+                                    Detailed Notes
+                                  </h3>
+                                  <MathText text={msg.unitData.detailedExplanation} className="text-xs sm:text-sm" />
+                                </div>
+                              )}
+                              {msg.unitData.revisionNotes && (
+                                <div className="rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 p-2.5">
+                                  <h3 className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400 mb-1">
+                                    Revision Notes
+                                  </h3>
+                                  <MathText text={msg.unitData.revisionNotes} className="text-xs" />
+                                </div>
+                              )}
+                              {msg.unitData.shortAnswerQuestions.map((qa, idx) => (
+                                <div
+                                  key={`us-${idx}`}
+                                  className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-2.5 space-y-1"
+                                >
+                                  <MathText text={`**Q${idx + 1}. ${qa.question}** (${qa.marks}M)`} className="text-xs" />
+                                  <MathText text={qa.answer} className="text-xs text-slate-700 dark:text-slate-300" />
+                                </div>
+                              ))}
+                              {msg.unitData.longAnswerQuestions.map((qa, idx) => (
+                                <div
+                                  key={`ul-${idx}`}
+                                  className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-2.5 space-y-1"
+                                >
+                                  <MathText text={`**L${idx + 1}. ${qa.question}** (${qa.marks}M)`} className="text-xs" />
+                                  <MathText text={qa.answerOutline} className="text-xs text-slate-700 dark:text-slate-300" />
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      </article>
+                    ))
                   )}
                 </div>
 
-                {/* Pinned Bottom Ask-AI Input */}
+                {/* Pinned Input Bar */}
                 <form
                   onSubmit={(e) => {
                     e.preventDefault();
                     askCustomAIQuestion();
                   }}
-                  className="shrink-0 p-3.5 border-t border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 flex items-center gap-2"
+                  className="shrink-0 p-3 border-t border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 flex items-center gap-2"
                 >
                   <input
+                    ref={aiInputRef}
                     type="text"
                     value={aiInput}
                     onChange={(e) => setAiInput(e.target.value)}
-                    placeholder="Ask AI or paste a maths problem to solve step-by-step..."
-                    disabled={panelTopicLoading || panelUnitLoading}
-                    className="flex-1 min-w-0 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-3.5 py-2.5 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+                    placeholder="Ask a doubt or paste a maths problem..."
+                    disabled={anyAIMessageLoading}
+                    className="flex-1 min-w-0 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-3 py-2 text-xs sm:text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
                   />
                   <button
                     type="submit"
-                    disabled={panelTopicLoading || panelUnitLoading || !aiInput.trim()}
-                    className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:bg-blue-400 text-white text-sm font-medium whitespace-nowrap shrink-0"
+                    disabled={anyAIMessageLoading || !aiInput.trim()}
+                    className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:bg-blue-400 text-white text-xs sm:text-sm font-medium whitespace-nowrap shrink-0"
                   >
-                    <Send className="w-4 h-4" />
-                    <span>Ask AI</span>
+                    <Send className="w-3.5 h-3.5" />
+                    <span>Send</span>
                   </button>
                 </form>
               </section>

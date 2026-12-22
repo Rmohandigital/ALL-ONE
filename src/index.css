@@ -56,8 +56,16 @@
 }
 
 .math-prose .katex-display {
-  margin: 0;
-  text-align: left;
+  margin: 0 auto;
+  text-align: center;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 0.15rem 0;
+}
+
+.math-prose .katex-display > .katex {
+  display: inline-block;
+  text-align: center;
 }
 
 .dark .math-prose .katex {

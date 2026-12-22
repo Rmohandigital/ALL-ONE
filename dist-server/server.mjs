@@ -24,6 +24,310 @@ var firebase_applet_config_default = {
 
 // server/aiProviders.ts
 import { extractText, getDocumentProxy } from "unpdf";
+
+// src/utils/mathFormat.ts
+var LATEX_N_COMMANDS = /* @__PURE__ */ new Set([
+  "nabla",
+  "natural",
+  "ne",
+  "nearrow",
+  "neg",
+  "neq",
+  "newline",
+  "nexists",
+  "ngeq",
+  "ngtr",
+  "ni",
+  "nleq",
+  "nless",
+  "nmid",
+  "noindent",
+  "nonumber",
+  "normalsize",
+  "not",
+  "notin",
+  "notni",
+  "nparallel",
+  "nprec",
+  "nshortmid",
+  "nshortparallel",
+  "nsim",
+  "nsubseteq",
+  "nsucc",
+  "nsupseteq",
+  "ntriangleleft",
+  "ntrianglelefteq",
+  "ntriangleright",
+  "ntrianglerighteq",
+  "nu",
+  "nvdash",
+  "nvDash",
+  "nVdash",
+  "nVDash",
+  "nwarrow",
+  "null"
+]);
+var LATEX_T_COMMANDS = /* @__PURE__ */ new Set([
+  "tag",
+  "tan",
+  "tanh",
+  "tau",
+  "tbinom",
+  "text",
+  "textbf",
+  "textit",
+  "textrm",
+  "textsf",
+  "textsc",
+  "texttt",
+  "textup",
+  "tfrac",
+  "therefore",
+  "theta",
+  "Theta",
+  "thickapprox",
+  "thicksim",
+  "tilde",
+  "times",
+  "tiny",
+  "to",
+  "top",
+  "trace",
+  "triangle",
+  "triangleq",
+  "triangleleft",
+  "trianglelefteq",
+  "triangleright",
+  "trianglerighteq",
+  "tfrac",
+  "tt",
+  "twoheadrightarrow"
+]);
+var LATEX_R_COMMANDS = /* @__PURE__ */ new Set([
+  "rangle",
+  "rbrace",
+  "rbrack",
+  "rceil",
+  "Re",
+  "ref",
+  "renew",
+  "renewcommand",
+  "rfloor",
+  "rgroup",
+  "rho",
+  "right",
+  "rightarrow",
+  "Rightarrow",
+  "rightharpoondown",
+  "rightharpoonup",
+  "rightleftharpoons",
+  "rightrightarrows",
+  "rightsquigarrow",
+  "rm",
+  "rmfamily",
+  "rVert",
+  "rvert",
+  "rule"
+]);
+var MATRIX_ENV_NAMES = "bmatrix|pmatrix|vmatrix|Bmatrix|Vmatrix|matrix|smallmatrix|cases|aligned|align\\*|align|gather\\*|gather|array";
+var BARE_ENV_REGEX = new RegExp(
+  `((?:\\[[A-Za-z0-9\\s|]+\\]|[A-Za-z][A-Za-z0-9'_]*(?:\\([^)]*\\))?|\\det\\([A-Za-z]\\)|\\|[A-Za-z]\\|)\\s*=\\s*)?\\\\begin\\{(${MATRIX_ENV_NAMES})\\}[\\s\\S]*?\\\\end\\{\\2\\}`,
+  "g"
+);
+var MATH_TOKEN_SPLIT_REGEX = /(\$\$[\s\S]*?\$\$|\\\[[\s\S]*?\\\]|\\\([\s\S]*?\\\)|\$(?!\s)(?:\\.|[^$\\\n])+?(?<!\s)\$)/g;
+function isRealLatexCommand(rest, commandSet) {
+  const m = rest.match(/^([a-zA-Z]+)/);
+  if (!m) return false;
+  const word = m[1];
+  if (commandSet.has(word)) return true;
+  return false;
+}
+function cleanEscapedWhitespace(raw) {
+  if (!raw) return "";
+  let text = raw.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+  const envBlocks = [];
+  const envProtectRegex = new RegExp(
+    `\\\\begin\\{(${MATRIX_ENV_NAMES})\\}[\\s\\S]*?\\\\end\\{\\1\\}`,
+    "g"
+  );
+  text = text.replace(envProtectRegex, (match) => {
+    const idx = envBlocks.push(match) - 1;
+    return `@@MATH_ENV_${idx}@@`;
+  });
+  let out = "";
+  let i = 0;
+  while (i < text.length) {
+    if (text[i] === "\\" && i + 1 < text.length) {
+      const next = text[i + 1];
+      if (next === "\\" && i + 2 < text.length) {
+        const after = text[i + 2];
+        if (after === "r" && text[i + 3] === "\\" && text[i + 4] === "\\" && text[i + 5] === "n") {
+          out += "\n";
+          i += 6;
+          continue;
+        }
+        if (after === "n") {
+          const rest = text.slice(i + 2);
+          if (!isRealLatexCommand(rest, LATEX_N_COMMANDS)) {
+            out += "\n";
+            i += 3;
+            continue;
+          }
+        }
+        if (after === "t") {
+          const rest = text.slice(i + 2);
+          if (!isRealLatexCommand(rest, LATEX_T_COMMANDS)) {
+            out += " ";
+            i += 3;
+            continue;
+          }
+        }
+        out += "\\\\";
+        i += 2;
+        continue;
+      }
+      if (next === "r") {
+        if (text[i + 2] === "\\" && text[i + 3] === "n") {
+          out += "\n";
+          i += 4;
+          continue;
+        }
+        const rest = text.slice(i + 1);
+        if (!isRealLatexCommand(rest, LATEX_R_COMMANDS)) {
+          out += "\n";
+          i += 2;
+          continue;
+        }
+      }
+      if (next === "n") {
+        const rest = text.slice(i + 1);
+        if (!isRealLatexCommand(rest, LATEX_N_COMMANDS)) {
+          out += "\n";
+          i += 2;
+          continue;
+        }
+      }
+      if (next === "t") {
+        const rest = text.slice(i + 1);
+        if (!isRealLatexCommand(rest, LATEX_T_COMMANDS)) {
+          out += " ";
+          i += 2;
+          continue;
+        }
+      }
+    }
+    out += text[i];
+    i += 1;
+  }
+  out = out.replace(/@@MATH_ENV_(\d+)@@/g, (_, idxStr) => envBlocks[Number(idxStr)] || "");
+  return out;
+}
+function normalizeMathMarkdown(raw) {
+  if (!raw) return "";
+  let text = cleanEscapedWhitespace(raw);
+  const protectedTokens = [];
+  const stash = (token) => {
+    const idx = protectedTokens.push(token) - 1;
+    return `@@MTOK_${idx}@@`;
+  };
+  text = text.replace(MATH_TOKEN_SPLIT_REGEX, (match) => {
+    if (match.startsWith("$$") && match.endsWith("$$")) {
+      const inner = match.slice(2, -2).trim();
+      return `
+
+${stash(`$$
+${inner}
+$$`)}
+
+`;
+    }
+    if (match.startsWith("\\[") && match.endsWith("\\]")) {
+      const inner = match.slice(2, -2).trim();
+      return `
+
+${stash(`$$
+${inner}
+$$`)}
+
+`;
+    }
+    if (match.startsWith("\\(") && match.endsWith("\\)")) {
+      const inner = match.slice(2, -2).trim();
+      if (/\\begin\{(bmatrix|pmatrix|vmatrix|Bmatrix|Vmatrix|matrix|cases|aligned|array)\}/.test(inner)) {
+        return `
+
+${stash(`$$
+${inner}
+$$`)}
+
+`;
+      }
+      return stash(`$${inner}$`);
+    }
+    if (match.startsWith("$") && match.endsWith("$")) {
+      const inner = match.slice(1, -1).trim();
+      if (/\\begin\{(bmatrix|pmatrix|vmatrix|Bmatrix|Vmatrix|matrix|cases|aligned|array)\}/.test(inner)) {
+        return `
+
+${stash(`$$
+${inner}
+$$`)}
+
+`;
+      }
+      return stash(match);
+    }
+    return match;
+  });
+  text = text.replace(BARE_ENV_REGEX, (match) => {
+    return `
+
+${stash(`$$
+${match.trim()}
+$$`)}
+
+`;
+  });
+  text = text.replace(
+    /(R_?\d\s*(?:\\rightarrow|\\to|->|→)\s*[^,;\n]+?)\s*[,;]\s*(?=(?:R_?\d\s*(?:\\rightarrow|\\to|->|→)|R_?\d\s*(?:\\leftrightarrow|<->|↔)))/g,
+    "$1\n"
+  );
+  text = text.replace(
+    /(R_?\d\s*(?:\\leftrightarrow|<->|↔)\s*R_?\d)\s*[,;]\s*(?=R_?\d)/g,
+    "$1\n"
+  );
+  text = text.replace(
+    /(@@MTOK_(\d+)@@)\s*(?:,|;|\band\b)\s*(?=@@MTOK_(\d+)@@)/gi,
+    (full, tokA, idxAStr, idxBStr) => {
+      const a = protectedTokens[Number(idxAStr)] || "";
+      const b = protectedTokens[Number(idxBStr)] || "";
+      const isRowOp = (s) => /R_?\{?\d\}?\s*(?:\\rightarrow|\\to|\\leftrightarrow|->|<->|→|↔)/.test(s);
+      if (isRowOp(a) && isRowOp(b)) {
+        return `${tokA}
+`;
+      }
+      return full;
+    }
+  );
+  text = text.replace(
+    /(@@MTOK_(\d+)@@)\s+(?=@@MTOK_(\d+)@@)/g,
+    (full, tokA, idxAStr, idxBStr) => {
+      const a = protectedTokens[Number(idxAStr)] || "";
+      const b = protectedTokens[Number(idxBStr)] || "";
+      if (b.startsWith("$$") || a.startsWith("$$")) {
+        return `${tokA}
+
+`;
+      }
+      return full;
+    }
+  );
+  text = text.replace(/@@MTOK_(\d+)@@/g, (_, idxStr) => protectedTokens[Number(idxStr)] || "");
+  text = text.split("\n").map((line) => line.replace(/[ \t]+$/, "")).join("\n").replace(/\n{3,}/g, "\n\n").trim();
+  return text;
+}
+
+// server/aiProviders.ts
 var GROQ_ENDPOINT = "https://api.groq.com/openai/v1/chat/completions";
 var GROQ_MODELS_ENDPOINT = "https://api.groq.com/openai/v1/models";
 var SAMBANOVA_ENDPOINT = "https://api.sambanova.ai/v1/chat/completions";
@@ -604,23 +908,28 @@ Do NOT introduce unrelated topics outside the syllabus unit.
 Every generated question and note will be clearly labelled AI-generated in the platform\u2014never claim these questions are official university exam papers.
 MATHEMATICS & NUMERICAL ACCURACY RULES:
 - Format EVERY mathematical formula, fraction, matrix, integral, derivative, limit, root, exponent, and Greek symbol using valid LaTeX: $...$ for inline math and $$...$$ on its own line for display equations.
-- For matrices use \\begin{bmatrix} ... \\end{bmatrix}. Never write garbled plain-text fractions or loose backslashes outside $...$.
+- For matrices use \\begin{bmatrix} ... \\end{bmatrix} on its own $$...$$ display block.
+- Put each row operation (e.g., $R_2 \\rightarrow R_2 - 2R_1$) and each resulting matrix on its own separate line.
+- Never emit literal escaped \\n characters; use actual JSON newlines inside strings.
 - Verify every arithmetic sign, matrix determinant/trace, eigenvalue, derivative, and integration limit step-by-step before outputting the final answer.
 Return ONLY valid JSON with keys: simpleExplanation (string), detailedExplanation (string), importantExamTopics (string[]), revisionNotes (string), shortAnswerQuestions ([{question, answer, marks}]), longAnswerQuestions ([{question, answerOutline, marks}]), practiceQuestions ([{question, hint, difficulty}]).`;
+function cleanMathText(val, maxLen) {
+  return normalizeMathMarkdown(cleanEscapedWhitespace(String(val || "").trim())).slice(0, maxLen);
+}
 function normalizeStudyContent(parsed) {
   const shortAnswerQuestions = (Array.isArray(parsed.shortAnswerQuestions) ? parsed.shortAnswerQuestions : []).map((item) => {
     const q = item && typeof item === "object" ? item : {};
     return {
-      question: String(q.question || "").trim().slice(0, 600),
-      answer: String(q.answer || "").trim().slice(0, 1500),
+      question: cleanMathText(q.question, 600),
+      answer: cleanMathText(q.answer, 1500),
       marks: Math.max(1, Math.min(10, Math.round(Number(q.marks) || 2)))
     };
   }).filter((q) => q.question && q.answer).slice(0, 10);
   const longAnswerQuestions = (Array.isArray(parsed.longAnswerQuestions) ? parsed.longAnswerQuestions : []).map((item) => {
     const q = item && typeof item === "object" ? item : {};
     return {
-      question: String(q.question || "").trim().slice(0, 700),
-      answerOutline: String(q.answerOutline || "").trim().slice(0, 2500),
+      question: cleanMathText(q.question, 700),
+      answerOutline: cleanMathText(q.answerOutline, 2500),
       marks: Math.max(5, Math.min(20, Math.round(Number(q.marks) || 10)))
     };
   }).filter((q) => q.question && q.answerOutline).slice(0, 8);
@@ -629,21 +938,21 @@ function normalizeStudyContent(parsed) {
     const rawDiff = String(q.difficulty || "medium").toLowerCase();
     const difficulty = rawDiff === "easy" || rawDiff === "hard" ? rawDiff : "medium";
     return {
-      question: String(q.question || "").trim().slice(0, 600),
-      hint: String(q.hint || "").trim().slice(0, 1e3),
+      question: cleanMathText(q.question, 600),
+      hint: cleanMathText(q.hint, 1e3),
       difficulty
     };
   }).filter((q) => q.question).slice(0, 10);
-  const simpleExplanation = String(parsed.simpleExplanation || "").trim().slice(0, 6e3);
-  const detailedExplanation = String(parsed.detailedExplanation || "").trim().slice(0, 1e4);
+  const simpleExplanation = cleanMathText(parsed.simpleExplanation, 6e3);
+  const detailedExplanation = cleanMathText(parsed.detailedExplanation, 1e4);
   if (!simpleExplanation && !detailedExplanation && shortAnswerQuestions.length === 0) {
     throw new Error("Provider returned empty study material JSON.");
   }
   return {
     simpleExplanation,
     detailedExplanation,
-    importantExamTopics: (Array.isArray(parsed.importantExamTopics) ? parsed.importantExamTopics : []).map((t) => String(t || "").trim()).filter(Boolean).slice(0, 20),
-    revisionNotes: String(parsed.revisionNotes || "").trim().slice(0, 8e3),
+    importantExamTopics: (Array.isArray(parsed.importantExamTopics) ? parsed.importantExamTopics : []).map((t) => cleanMathText(t, 400)).filter(Boolean).slice(0, 20),
+    revisionNotes: cleanMathText(parsed.revisionNotes, 8e3),
     shortAnswerQuestions,
     longAnswerQuestions,
     practiceQuestions
@@ -679,7 +988,7 @@ ${topicText || "No individual topics listed; use the unit title and summary stri
     "- longAnswerQuestions: 3-4 essay/analytical questions (10 marks) with structured answer outlines",
     '- practiceQuestions: 4 practice questions with hints and difficulty ("easy" | "medium" | "hard")'
   ].join("\n");
-  const cacheKey = buildCacheKey("unit-guide", [
+  const cacheKey = buildCacheKey("unit-guide-v2", [
     input.programmeName,
     input.subjectCode,
     input.regulation,
@@ -726,21 +1035,29 @@ Answer strictly based on the given syllabus topic. Be clear, exam-oriented, conc
 If the student asked a specific question or math problem, solve it directly and completely in directAnswer first.
 If no specific question was asked, leave directAnswer empty and focus on complete exam-ready explanations and Q&A.
 CRITICAL MATHEMATICS & NUMERICAL ACCURACY RULES:
-1. For any math, matrix, calculus, probability, physics, or numerical problem:
-   - Write out **Given**, **Formula**, **Step-by-Step Solution**, **Verification Check** (substitute back / check trace & determinant / differentiate back), and **Final Answer**.
-   - Double-check EVERY arithmetic operation, sign, row reduction, fraction, exponent, and boundary limit before writing the final answer.
-2. Format ALL equations, fractions, matrices, integrals, summations, derivatives, limits, vectors, and symbols in valid LaTeX:
+1. For ANY math, matrix, calculus, probability, physics, or numerical problem, format directAnswer cleanly with these exact section headings separated by blank lines:
+   **QUESTION**
+   **GIVEN INFORMATION**
+   **WHAT WE NEED TO FIND**
+   **FORMULA OR METHOD**
+   **STEP-BY-STEP SOLUTION**
+   **FINAL ANSWER**
+   **VERIFICATION**
+2. Double-check EVERY arithmetic operation, sign, row reduction, fraction, exponent, and boundary limit before writing the final answer.
+3. Format ALL equations, fractions, matrices, integrals, summations, derivatives, limits, vectors, and symbols in valid LaTeX:
    - Inline math: $...$
-   - Display equations: $$...$$ on its own line
-   - Matrices: $$\\begin{bmatrix} a & b \\\\ c & d \\end{bmatrix}$$
+   - Display equations: $$...$$ on its OWN line surrounded by blank lines
+   - Matrices: $$\\begin{bmatrix} a & b \\\\ c & d \\end{bmatrix}$$ on its own separate display block (NEVER combine two matrices on the same line)
+   - Row operations: write each row operation on its own separate line (e.g. $R_2 \\rightarrow R_2 - 2R_1$ on one line, $R_3 \\rightarrow R_3 - R_1$ on the next line, followed by the resulting matrix in $$...$$)
    - Fractions: \\frac{a}{b}, Integrals: \\int_{a}^{b} f(x)\\,dx
-3. Never leave raw LaTeX commands outside $...$ or $$...$$ delimiters.
-4. Remember JSON escaping: double every backslash inside JSON strings (e.g., \\\\frac, \\\\begin{bmatrix}).
+4. Never leave raw LaTeX commands outside $...$ or $$...$$ delimiters.
+5. Never mix multiple questions together in one answer, and NEVER output literal escaped \\n sequences in prose\u2014use real newline breaks inside JSON strings.
+6. Remember JSON escaping: double every backslash before LaTeX commands inside JSON strings (e.g., \\\\frac, \\\\begin{bmatrix}, \\\\rightarrow).
 Return ONLY valid JSON with keys: directAnswer (string), simpleExplanation (string), detailedAnswer (string), keyPoints (string[]), shortQA ([{question, answer, marks}]), longQA ([{question, answerOutline, marks}]).`;
 function normalizeTopicAnswer(parsed) {
-  const directAnswer = String(parsed.directAnswer || "").trim().slice(0, 4e3);
-  const simpleExplanation = String(parsed.simpleExplanation || "").trim().slice(0, 3e3);
-  const detailedAnswer = String(parsed.detailedAnswer || "").trim().slice(0, 8e3);
+  const directAnswer = cleanMathText(parsed.directAnswer, 6e3);
+  const simpleExplanation = cleanMathText(parsed.simpleExplanation, 3500);
+  const detailedAnswer = cleanMathText(parsed.detailedAnswer, 9e3);
   if (!directAnswer && !simpleExplanation && !detailedAnswer) {
     throw new Error("Provider returned empty topic answer JSON.");
   }
@@ -748,20 +1065,20 @@ function normalizeTopicAnswer(parsed) {
     directAnswer,
     simpleExplanation,
     detailedAnswer,
-    keyPoints: (Array.isArray(parsed.keyPoints) ? parsed.keyPoints : []).map((p) => String(p || "").trim()).filter(Boolean).slice(0, 10),
+    keyPoints: (Array.isArray(parsed.keyPoints) ? parsed.keyPoints : []).map((p) => cleanMathText(p, 500)).filter(Boolean).slice(0, 10),
     shortQA: (Array.isArray(parsed.shortQA) ? parsed.shortQA : []).map((entry) => {
       const q = entry && typeof entry === "object" ? entry : {};
       return {
-        question: String(q.question || "").trim().slice(0, 500),
-        answer: String(q.answer || "").trim().slice(0, 1200),
+        question: cleanMathText(q.question, 500),
+        answer: cleanMathText(q.answer, 1500),
         marks: Math.max(1, Math.min(5, Math.round(Number(q.marks) || 2)))
       };
     }).filter((q) => q.question && q.answer).slice(0, 5),
     longQA: (Array.isArray(parsed.longQA) ? parsed.longQA : []).map((entry) => {
       const q = entry && typeof entry === "object" ? entry : {};
       return {
-        question: String(q.question || "").trim().slice(0, 600),
-        answerOutline: String(q.answerOutline || "").trim().slice(0, 2200),
+        question: cleanMathText(q.question, 600),
+        answerOutline: cleanMathText(q.answerOutline, 2500),
         marks: Math.max(5, Math.min(15, Math.round(Number(q.marks) || 10)))
       };
     }).filter((q) => q.question && q.answerOutline).slice(0, 4)
@@ -792,7 +1109,7 @@ async function runTopicAnswerGeneration(input) {
     "- shortQA: 3 short exam questions (2-3 marks) with crisp answers",
     "- longQA: 1-2 essay/analytical exam questions (10 marks) with structured answer outline"
   ].filter(Boolean).join("\n");
-  const cacheKey = buildCacheKey("topic-answer", [
+  const cacheKey = buildCacheKey("topic-answer-v2", [
     input.programmeName,
     input.subjectCode,
     input.unitNumber,
@@ -1165,20 +1482,28 @@ STRICT PEDAGOGICAL & ACCURACY RULES:
 3. NEVER invent missing values or guess unreadable symbols. If the question is genuinely ambiguous, incomplete, or unreadable, set needsClarification=true and explain clearly in clarificationMessage what the student should clarify.
 4. Format ALL mathematical expressions in valid LaTeX:
    - Inline math: $...$
-   - Display equations: $$...$$
-   - Matrices: $$\\begin{bmatrix} a & b \\\\ c & d \\end{bmatrix}$$
+   - Display equations: $$...$$ on their own line
+   - Matrices: $$\\begin{bmatrix} a & b \\\\ c & d \\end{bmatrix}$$ (one matrix per display block)
+   - Row operations: list each row operation on its own separate line (e.g., $R_2 \\rightarrow R_2 - 2R_1$) before showing the transformed matrix
    - Fractions: \\frac{a}{b}, Integrals: \\int_{a}^{b} f(x)\\,dx
-   - Double-escape every backslash inside JSON strings (e.g., \\\\frac, \\\\begin{bmatrix}).
+   - Double-escape every backslash before LaTeX commands inside JSON strings (e.g., \\\\frac, \\\\begin{bmatrix}).
+   - NEVER output literal escaped \\n characters in explanations.
 5. If a deterministic Math Engine verification result is supplied in the prompt, CHECK your final answer against it carefully and fix any arithmetic discrepancy before responding.
 6. Provide alternativeMethod ONLY when a genuinely distinct, practical second method exists (otherwise set alternativeMethod to null).
 7. Return ONLY valid JSON matching the exact schema requested.`;
+function cleanField(val, maxLen) {
+  return cleanEscapedWhitespace(String(val ?? "").trim()).slice(0, maxLen);
+}
+function cleanLatexBlock(val, maxLen) {
+  return normalizeMathMarkdown(cleanEscapedWhitespace(String(val ?? "").trim())).slice(0, maxLen);
+}
 function normalizeStringArray(val, maxLen) {
   if (!Array.isArray(val)) return [];
-  return val.map((item) => String(item ?? "").trim()).filter(Boolean).slice(0, maxLen);
+  return val.map((item) => cleanField(item, 600)).filter(Boolean).slice(0, maxLen);
 }
 function normalizeMathSolution(parsed, mode, engine, fallbackQuestion) {
   const needsClarification = Boolean(parsed.needsClarification);
-  const clarificationMessage = String(parsed.clarificationMessage || "").trim().slice(0, 1e3);
+  const clarificationMessage = cleanField(parsed.clarificationMessage, 1e3);
   const s1 = parsed.step1Understand && typeof parsed.step1Understand === "object" ? parsed.step1Understand : {};
   const s2 = parsed.step2Formula && typeof parsed.step2Formula === "object" ? parsed.step2Formula : {};
   const s3 = parsed.step3Substitution && typeof parsed.step3Substitution === "object" ? parsed.step3Substitution : {};
@@ -1189,73 +1514,74 @@ function normalizeMathSolution(parsed, mode, engine, fallbackQuestion) {
     const st = entry && typeof entry === "object" ? entry : {};
     return {
       stepNumber: Number.isFinite(Number(st.stepNumber)) && Number(st.stepNumber) > 0 ? Math.round(Number(st.stepNumber)) : idx + 1,
-      title: String(st.title || `Step ${idx + 1}`).trim().slice(0, 140),
-      equationLatex: String(st.equationLatex || "").trim().slice(0, 1500),
-      operation: String(st.operation || "").trim().slice(0, 600),
-      why: String(st.why || "").trim().slice(0, 600),
-      resultLatex: String(st.resultLatex || "").trim().slice(0, 1e3)
+      title: cleanField(st.title || `Step ${idx + 1}`, 140),
+      equationLatex: cleanLatexBlock(st.equationLatex, 1500),
+      operation: cleanLatexBlock(st.operation, 600),
+      why: cleanLatexBlock(st.why, 600),
+      resultLatex: cleanLatexBlock(st.resultLatex, 1e3)
     };
   }).filter((s) => s.equationLatex || s.operation || s.resultLatex).slice(0, 30);
   let alternativeMethod = null;
   if (parsed.alternativeMethod && typeof parsed.alternativeMethod === "object") {
     const alt = parsed.alternativeMethod;
-    const altTitle = String(alt.title || "").trim().slice(0, 160);
+    const altTitle = cleanField(alt.title, 160);
     const altSteps = normalizeStringArray(alt.steps, 15);
     if (altTitle && altSteps.length > 0) {
       alternativeMethod = {
         title: altTitle,
         steps: altSteps,
-        finalAnswerLatex: String(alt.finalAnswerLatex || "").trim().slice(0, 600),
-        comparison: String(alt.comparison || "").trim().slice(0, 700)
+        finalAnswerLatex: cleanLatexBlock(alt.finalAnswerLatex, 600),
+        comparison: cleanField(alt.comparison, 700)
       };
     }
   }
-  const finalPlain = String(s5.plainText || s5.answerLatex || "").trim().slice(0, 600);
+  const finalPlain = cleanField(s5.plainText || s5.answerLatex, 600);
   if (!needsClarification && step4Steps.length === 0 && !finalPlain) {
     throw new Error("AI returned an incomplete mathematics solution.");
   }
   const verifiedByEngine = engine.checked && engine.passed === true;
   const verificationPassed = engine.checked ? engine.passed : null;
-  const verificationMethod = engine.checked ? engine.method : String(s6.method || "Symbolic / manual review").trim().slice(0, 240);
-  const verificationNote = engine.checked ? engine.checkDetails : String(
-    s6.note || "No automated numeric verification ran for this problem type. Double-check the algebraic steps independently."
-  ).trim().slice(0, 1e3);
+  const verificationMethod = engine.checked ? engine.method : cleanField(s6.method || "Symbolic / manual review", 240);
+  const verificationNote = engine.checked ? engine.checkDetails : cleanField(
+    s6.note || "No automated numeric verification ran for this problem type. Double-check the algebraic steps independently.",
+    1e3
+  );
   return {
     needsClarification,
     clarificationMessage,
-    interpretedQuestion: String(parsed.interpretedQuestion || fallbackQuestion).trim().slice(0, 1200),
-    topicCategory: String(parsed.topicCategory || "Mathematics").trim().slice(0, 80),
+    interpretedQuestion: cleanLatexBlock(parsed.interpretedQuestion || fallbackQuestion, 1200),
+    topicCategory: cleanField(parsed.topicCategory || "Mathematics", 80),
     step1Understand: {
       given: normalizeStringArray(s1.given, 12),
-      required: String(s1.required || "").trim().slice(0, 500),
+      required: cleanField(s1.required, 500),
       conditions: normalizeStringArray(s1.conditions, 8),
       concepts: normalizeStringArray(s1.concepts, 10)
     },
     step2Formula: {
-      formulaLatex: String(s2.formulaLatex || "").trim().slice(0, 1200),
-      whyUsed: String(s2.whyUsed || "").trim().slice(0, 800),
+      formulaLatex: cleanLatexBlock(s2.formulaLatex, 1200),
+      whyUsed: cleanLatexBlock(s2.whyUsed, 800),
       symbols: normalizeStringArray(s2.symbols, 12),
-      applicability: String(s2.applicability || "").trim().slice(0, 600)
+      applicability: cleanField(s2.applicability, 600)
     },
     step3Substitution: {
-      substitutedLatex: String(s3.substitutedLatex || "").trim().slice(0, 1500),
-      explanation: String(s3.explanation || "").trim().slice(0, 800)
+      substitutedLatex: cleanLatexBlock(s3.substitutedLatex, 1500),
+      explanation: cleanLatexBlock(s3.explanation, 800)
     },
     step4Steps,
     step5FinalAnswer: {
-      answerLatex: String(s5.answerLatex || finalPlain).trim().slice(0, 1e3),
+      answerLatex: cleanLatexBlock(s5.answerLatex || finalPlain, 1e3),
       plainText: finalPlain,
-      units: String(s5.units || "").trim().slice(0, 80),
-      domainOrRestrictions: String(s5.domainOrRestrictions || "").trim().slice(0, 300)
+      units: cleanField(s5.units, 80),
+      domainOrRestrictions: cleanField(s5.domainOrRestrictions, 300)
     },
     step6Verification: {
       method: verificationMethod,
-      checkLatex: String(s6.checkLatex || "").trim().slice(0, 1500),
+      checkLatex: cleanLatexBlock(s6.checkLatex, 1500),
       passed: verificationPassed,
       verifiedByEngine,
       note: verificationNote
     },
-    step7EasyExplanation: String(parsed.step7EasyExplanation || "").trim().slice(0, 1800),
+    step7EasyExplanation: cleanLatexBlock(parsed.step7EasyExplanation, 1800),
     alternativeMethod,
     engineVerification: engine,
     mode
