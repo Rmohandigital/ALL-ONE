@@ -1,4 +1,3 @@
-
 {
   "name": "all-one",
   "private": true,
@@ -12,7 +11,7 @@
     "build": "vite build && esbuild server.ts --bundle --platform=node --format=esm --packages=external --outfile=dist-server/server.mjs",
     "start": "node dist-server/server.mjs",
     "preview": "vite preview",
-    "clean": "rm -rf dist dist-server server.js",
+    "clean": "node -e \"import('node:fs').then(fs => { fs.rmSync('dist', { recursive: true, force: true }); fs.rmSync('dist-server', { recursive: true, force: true }); })\"",
     "lint": "tsc --noEmit"
   },
   "dependencies": {
