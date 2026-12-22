@@ -34,24 +34,28 @@ jobs:
       - name: Install dependencies
         run: npm install --no-audit --no-fund
 
-      - name: Verify build script
+      - name: Check package scripts
         run: npm run
 
-      - name: Build application
+      - name: Build ALL ONE
         run: npm run build
 
       - name: Verify build output
         run: |
+          echo "Checking Vite build output..."
+
           if [ ! -f dist/index.html ]; then
-            echo "ERROR: dist/index.html was not generated."
+            echo "ERROR: dist/index.html not found."
+            echo "Check the Vite build configuration."
             exit 1
           fi
-          echo "Build output verified successfully."
+
+          echo "Build completed successfully."
 
       - name: Configure GitHub Pages
         uses: actions/configure-pages@v5
 
-      - name: Upload build output
+      - name: Upload website
         uses: actions/upload-pages-artifact@v3
         with:
           path: ./dist
@@ -66,6 +70,6 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
 
     steps:
-      - name: Deploy to GitHub Pages
+      - name: Deploy website
         id: deployment
         uses: actions/deploy-pages@v4
