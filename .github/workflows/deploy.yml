@@ -5,7 +5,6 @@ on:
   push:
     branches:
       - main
-
   workflow_dispatch:
 
 permissions:
@@ -31,27 +30,27 @@ jobs:
         with:
           node-version: 22
 
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+
       - name: Install dependencies
-        run: npm install --no-audit --no-fund
+        run: bun install --frozen-lockfile
 
-      - name: Verify build script
-        run: npm run
+      - name: Build frontend with Vite
+        run: bun run vite build
 
-      - name: Build application
-        run: npm run build
-
-      - name: Verify build output
+      - name: Verify website output
         run: |
           if [ ! -f dist/index.html ]; then
-            echo "ERROR: dist/index.html was not generated."
+            echo "ERROR: dist/index.html was not generated"
             exit 1
           fi
-          echo "Build output verified successfully."
+          echo "ALL ONE frontend build verified"
 
       - name: Configure GitHub Pages
         uses: actions/configure-pages@v5
 
-      - name: Upload build output
+      - name: Upload website
         uses: actions/upload-pages-artifact@v3
         with:
           path: ./dist
@@ -66,6 +65,6 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
 
     steps:
-      - name: Deploy to GitHub Pages
+      - name: Deploy website
         id: deployment
         uses: actions/deploy-pages@v4
