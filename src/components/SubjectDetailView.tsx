@@ -4,6 +4,7 @@ import {
   Bookmark,
   BookmarkCheck,
   BookOpen,
+  Calculator,
   CheckCircle2,
   Circle,
   Columns2,
@@ -65,6 +66,7 @@ interface SubjectDetailViewProps {
   onBack: () => void;
   onToggleBookmark: (subject: Subject) => void;
   onToggleTopicComplete: (subject: Subject, unitId: string, topicId: string, nextCompleted: boolean) => void;
+  onOpenMathAI?: (subject: Subject, question?: string) => void;
 }
 
 export function SubjectDetailView({
@@ -83,6 +85,7 @@ export function SubjectDetailView({
   onBack,
   onToggleBookmark,
   onToggleTopicComplete,
+  onOpenMathAI,
 }: SubjectDetailViewProps) {
   const { resolvedTheme, setTheme } = useTheme();
   const [activeTab, setActiveTab] = useState<SubjectTab>('syllabus');
@@ -427,6 +430,17 @@ export function SubjectDetailView({
               {isBookmarked ? <BookmarkCheck className="w-3.5 h-3.5" /> : <Bookmark className="w-3.5 h-3.5" />}
               <span className="hidden sm:inline">{isBookmarked ? 'Saved' : 'Save'}</span>
             </button>
+
+            {onOpenMathAI && /math|calculus|algebra|matrix|matrices|differential|probability|stat|discrete|vector|numerical|complex|m1|m2|m3|m4|cos|p&s|mfcs|la&c/i.test(`${subject.name} ${subject.code}`) && (
+              <button
+                type="button"
+                onClick={() => onOpenMathAI(subject)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium transition-colors whitespace-nowrap"
+              >
+                <Calculator className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Math AI</span>
+              </button>
+            )}
 
             <button
               type="button"

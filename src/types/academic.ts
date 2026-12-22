@@ -8,8 +8,9 @@ export type PublicationStatus = 'draft' | 'published' | 'syllabus_pending' | 'ar
 export type MaterialType = 'pdf' | 'notes' | 'slides' | 'link' | 'video';
 export type ExamType = 'regular' | 'supplementary' | 'midterm' | 'model';
 export type QuestionDifficulty = 'easy' | 'medium' | 'hard';
-export type AIProviderId = 'gemini' | 'groq' | 'sambanova' | 'none';
+export type AIProviderId = 'gemini' | 'groq' | 'sambanova' | 'ollama' | 'none';
 export type ContentSourceType = 'syllabus' | 'official_paper' | 'ai_generated';
+export type MathDifficultyMode = 'beginner' | 'student' | 'expert';
 
 export type SyllabusProcessingStatus =
   | 'uploaded'
@@ -26,6 +27,7 @@ export type SyllabusProcessingStatus =
 export type NavSection =
   | 'dashboard'
   | 'subjects'
+  | 'math-ai'
   | 'important-topics'
   | 'question-bank'
   | 'bookmarks'
@@ -369,12 +371,98 @@ export interface AIProviderStatus {
   gemini: boolean;
   groq: boolean;
   sambanova: boolean;
+  ollama?: boolean;
   primaryProvider: AIProviderId;
   backupProvider?: AIProviderId;
   disabledProviders?: string[];
   models?: {
     groq: string;
     sambanova: string;
+    ollama?: string;
   };
   statusMessage: string;
+}
+
+export interface MathSolutionStep {
+  stepNumber: number;
+  title: string;
+  equationLatex: string;
+  operation: string;
+  why: string;
+  resultLatex: string;
+}
+
+export interface MathEngineVerification {
+  checked: boolean;
+  passed: boolean | null;
+  category: string;
+  method: string;
+  computedResult: string;
+  checkDetails: string;
+}
+
+export interface MathSolutionPayload {
+  needsClarification: boolean;
+  clarificationMessage: string;
+  interpretedQuestion: string;
+  topicCategory: string;
+  step1Understand: {
+    given: string[];
+    required: string;
+    conditions: string[];
+    concepts: string[];
+  };
+  step2Formula: {
+    formulaLatex: string;
+    whyUsed: string;
+    symbols: string[];
+    applicability: string;
+  };
+  step3Substitution: {
+    substitutedLatex: string;
+    explanation: string;
+  };
+  step4Steps: MathSolutionStep[];
+  step5FinalAnswer: {
+    answerLatex: string;
+    plainText: string;
+    units: string;
+    domainOrRestrictions: string;
+  };
+  step6Verification: {
+    method: string;
+    checkLatex: string;
+    passed: boolean | null;
+    verifiedByEngine: boolean;
+    note: string;
+  };
+  step7EasyExplanation: string;
+  alternativeMethod?: {
+    title: string;
+    steps: string[];
+    finalAnswerLatex: string;
+    comparison: string;
+  } | null;
+  engineVerification: MathEngineVerification;
+  mode: MathDifficultyMode;
+  providerUsed: AIProviderId;
+  failoverUsed?: boolean;
+  elapsedMs: number;
+}
+
+export interface MathHistoryRecord {
+  historyId: string;
+  userId: string;
+  programmeId: ProgrammeId;
+  subjectId: string;
+  subjectName: string;
+  question: string;
+  mode: MathDifficultyMode;
+  topicCategory: string;
+  finalAnswerPlain: string;
+  finalAnswerLatex: string;
+  verifiedByEngine: boolean;
+  solutionJson: string;
+  providerUsed: AIProviderId;
+  createdAt?: Timestamp | Date | null;
 }

@@ -47,7 +47,7 @@ service cloud.firestore {
     }
 
     function isValidAIProvider(val) {
-      return val is string && (val == 'gemini' || val == 'groq' || val == 'sambanova' || val == 'none');
+      return val is string && (val == 'gemini' || val == 'groq' || val == 'sambanova' || val == 'ollama' || val == 'none');
     }
 
     function isValidSyllabusStatus(val) {
@@ -148,6 +148,24 @@ service cloud.firestore {
         && isValidId(data.topicId)
         && data.completed is bool
         && data.updatedAt is timestamp;
+    }
+
+    function isValidMathHistory(data, uid, historyId) {
+      return data.keys().hasAll(['historyId', 'userId', 'question', 'topicCategory', 'mode', 'programmeId', 'subjectId', 'subjectName', 'finalAnswerPlain', 'verifiedByEngine', 'providerUsed', 'solutionJson', 'createdAt'])
+        && data.keys().hasOnly(['historyId', 'userId', 'question', 'topicCategory', 'mode', 'programmeId', 'subjectId', 'subjectName', 'finalAnswerPlain', 'verifiedByEngine', 'providerUsed', 'solutionJson', 'createdAt'])
+        && isValidId(data.historyId) && data.historyId == historyId
+        && isValidId(data.userId) && data.userId == uid
+        && isValidNonEmptyString(data.question, 2000)
+        && isValidOptionalString(data.topicCategory, 80)
+        && data.mode is string && (data.mode == 'beginner' || data.mode == 'student' || data.mode == 'expert')
+        && data.programmeId is string && (data.programmeId == '' || data.programmeId == 'btech' || data.programmeId == 'degree')
+        && isValidOptionalString(data.subjectId, 128)
+        && isValidOptionalString(data.subjectName, 180)
+        && isValidOptionalString(data.finalAnswerPlain, 600)
+        && data.verifiedByEngine is bool
+        && data.providerUsed is string && (data.providerUsed == 'groq' || data.providerUsed == 'sambanova' || data.providerUsed == 'ollama' || data.providerUsed == 'none')
+        && isValidNonEmptyString(data.solutionJson, 120000)
+        && data.createdAt is timestamp;
     }
 
     function isValidProgramme(data, programmeId) {
@@ -495,6 +513,19 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && isActiveUser();
         allow delete: if isSignedIn() && isValidId(uid) && isValidId(progressId) && (isSelf(uid) && isActiveUser() || isOwner());
+      }
+
+      match /mathHistory/{historyId} {
+        allow get: if isSignedIn() && isValidId(uid) && isValidId(historyId) && (isSelf(uid) || isOwner());
+        allow list: if isSignedIn() && (isSelf(uid) || isOwner()) && resource.data.userId == uid;
+        allow create: if isSignedIn()
+          && isValidId(uid) && isValidId(historyId)
+          && isSelf(uid)
+          && isValidMathHistory(incoming(), uid, historyId)
+          && incoming().createdAt == request.time
+          && isActiveUser();
+        allow update: if false;
+        allow delete: if isSignedIn() && isValidId(uid) && isValidId(historyId) && (isSelf(uid) && isActiveUser() || isOwner());
       }
     }
 

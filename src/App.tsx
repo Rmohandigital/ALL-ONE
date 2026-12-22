@@ -40,6 +40,7 @@ import { SubjectDetailView } from './components/SubjectDetailView';
 import { ImportantTopicsView } from './components/ImportantTopicsView';
 import { QuestionBankView } from './components/QuestionBankView';
 import { BookmarksView } from './components/BookmarksView';
+import { MathSolverView } from './components/MathSolverView';
 import { ProgressView } from './components/ProgressView';
 import { SettingsView } from './components/SettingsView';
 import { OwnerPortal } from './pages/OwnerPortal';
@@ -101,6 +102,7 @@ function AppShell() {
   const [selectedSemester, setSelectedSemester] = useState<number | 'all'>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [openedSubject, setOpenedSubject] = useState<Subject | null>(null);
+  const [mathLaunchContext, setMathLaunchContext] = useState<{ subjectId?: string; question?: string } | null>(null);
 
   // Separate academic datasets
   const [programmes, setProgrammes] = useState<Programme[]>([]);
@@ -627,6 +629,12 @@ function AppShell() {
             onBack={() => setOpenedSubject(null)}
             onToggleBookmark={handleToggleBookmark}
             onToggleTopicComplete={handleToggleTopicComplete}
+            onOpenMathAI={(subj, q) => {
+              setActiveProgramme(subj.programmeId);
+              setMathLaunchContext({ subjectId: subj.subjectId, question: q });
+              setOpenedSubject(null);
+              setActiveSection('math-ai');
+            }}
           />
         ) : (
           <SubjectsView
@@ -652,6 +660,18 @@ function AppShell() {
             onToggleBookmark={handleToggleBookmark}
           />
         )
+      )}
+
+      {activeSection === 'math-ai' && (
+        <MathSolverView
+          uid={profile.uid}
+          activeProgramme={activeProgramme}
+          subjects={allSubjects}
+          topicsBySubject={topicsBySubject}
+          initialSubjectId={mathLaunchContext?.subjectId}
+          initialQuestion={mathLaunchContext?.question}
+          onConsumeInitial={() => setMathLaunchContext(null)}
+        />
       )}
 
       {activeSection === 'important-topics' && (

@@ -1,43 +1,64 @@
-# ALL ONE — Academic Learning Platform
+# ALL ONE — Academic Learning Platform (Zero-Cost Student Edition)
 
-ALL ONE is a responsive academic learning platform built with React, TypeScript, Tailwind CSS, Express, and Firebase (`all-one-e3299`).
+ALL ONE is a responsive academic learning platform built with **React + Vite + TypeScript + Tailwind CSS**, an **Express (Node.js)** backend, and **Firebase (`all-one-e3299`)** on the free Spark tier.
+
+> **Important Note on Publishing & Google Cloud Starter Tier:**
+> This repository intentionally does **not** trigger paid Cloud Run deployments or upgrade Firebase to Blaze. Check your own Google Cloud Console / AI Studio Publish panel to see whether your account currently has access to any no-cost Starter Tier. If it asks for billing, keep Firebase on Spark and run ALL ONE locally on Windows or deploy later using one of the free-tier configs below.
 
 ## Key Features
-- **Authentication**: Email/Password Sign In, Create Account with email verification, Forgot Password reset emails, Google Sign-In popup, show/hide password toggle, session persistence, and active-account verification.
-- **Role-Based Access**: Separate **Owner** (`owner` / `Owner`) and **Student** roles enforced both in the UI, on the backend (`verifyIdToken`), and in `firestore.rules`. Students cannot upload syllabuses, escalate roles, or modify official academic records.
+- **Authentication**: Email/Password Sign In, Create Account with email verification, Forgot Password reset emails, Google Sign-In, session persistence, and active-account verification.
+- **Role-Based Access**: Separate **Owner** (`rmohankiran74@gmail.com`) and **Student** portals enforced in UI, backend (`verifyIdToken`), and `firestore.rules`.
 - **Strictly Separated Programmes**:
-  - **B.Tech (JNTUH R25)**: 4 years, Semesters I–VIII, 8 engineering branches (CSE, CSE-AIML, CSE-DS, IT, ECE, EEE, Mechanical, Civil).
+  - **B.Tech (JNTUH R25)**: 4 years, Semesters I–VIII, 8 engineering branches.
   - **Degree (3-Year UG)**: 3 years, Semesters I–VI, 8 degree streams.
-  - Unuploaded curriculum slots stay honestly marked as **Syllabus Pending** with no fabricated official syllabus content.
-- **Student Learning Workspace (`/`)**: Published-only subjects, unit-wise syllabus reader with learning objectives and subtopics, clearly separated **AI-Generated Study Guides** and **AI-Generated Revision Questions**, bookmarks, topic completion tracking, and settings.
-- **Owner Master Control Panel (`/owner-admin`)**: Dedicated, separate Owner portal featuring:
-  - Live KPIs (students, programmes, branches, subjects, uploaded syllabuses, processed units, generated topics, AI provider status, database sync status).
-  - **Upload & Manage Syllabus**: PDF upload with live preview, SHA-256 duplicate detection, strict programme/university/regulation/branch/semester scoping, AI syllabus extraction workflow (`Uploaded → Queued → Reading PDF → Extracting subjects → Extracting units → Extracting topics → Validating → Awaiting publication → Published / Failed`), editable review preview, explicit overwrite confirmation, and staged publishing.
-  - **Academic Database**: Coverage matrix for B.Tech (8×8) and Degree (8×6) plus direct CRUD management.
-  - **AI Content Management**: Generate, edit, publish, and unpublish unit-level AI study guides and practice questions.
-  - **Student Management**: Account activation/deactivation controls and immutable Owner audit logs.
+- **Student Workspace (`/`)**: Published subjects, instant fuzzy subject search, unit-wise syllabus reader with KaTeX math rendering, split-screen AI Tutor, bookmarks, topic completion progress, and **ALL ONE Mathematics AI** (7-step solver with deterministic `mathjs` verification, Beginner/Student/Expert modes, PDF question extraction, zero-cost print-to-PDF export, follow-up questions, and private saved history under `users/{uid}/mathHistory`).
+- **Owner Master Control Panel (`/owner-admin`)**: Website health, student management, academic database, syllabus PDF management, AI provider status, and immutable audit logs.
 
-## Server-Side AI Provider Configuration
-All AI API keys remain strictly on the server (never exposed to browser code):
-- **Primary**: **Gemini** (`GEMINI_API_KEY`, configured automatically via AI Studio Secrets).
-- **Backup**: **Groq** (optional `GROQ_API_KEY` in Settings → Secrets).
-- **Optional Fallback**: **SambaNova** (optional `SAMBANOVA_API_KEY` in Settings → Secrets).
+## Zero-Cost AI Provider Priority (Server-Side Only)
+Gemini and OpenAI are **completely disabled**. All API keys stay strictly on the Node.js server.
 
-## Manual Firebase Console Setup Steps
-Your Firestore database and security rules have been deployed to Firebase project **`all-one-e3299`**. Complete these prerequisites in the Firebase Console:
+1. **Groq Free Tier (Primary)** — Set `GROQ_API_KEY` in `.env`. Leave `GROQ_FAST_MODEL` and `GROQ_MODEL` blank so the server automatically discovers the best working free models on your account.
+2. **SambaNova Free Tier (Backup)** — Optional `SAMBANOVA_API_KEY`. Automatically skipped if your account returns HTTP 402 (billing required).
+3. **Optional Local Ollama (100% Free Offline)** — Install Ollama on Windows, pull a model (e.g., `ollama pull qwen2.5:7b`), then set:
+   ```env
+   ENABLE_OLLAMA=true
+   OLLAMA_BASE_URL=http://localhost:11434
+   OLLAMA_MODEL=qwen2.5:7b
+   ```
 
-1. **Enable Email/Password & Google Authentication**
-   - Open **Firebase Console → Project `all-one-e3299` → Authentication → Sign-in method**.
-   - Enable **Email/Password** and confirm **Google** sign-in is enabled.
-2. **Authorized Domains**
-   - Under **Authentication → Settings → Authorized domains**, ensure your preview/deployed domain is listed.
-3. **Firebase Storage Rules**
-   - Open **Storage → Rules** and apply the rules from `storage.rules` in this project so Owner PDF syllabus uploads under `syllabuses/` persist in Firebase Storage.
-4. **Initialize Official Curriculum Skeleton & Upload Syllabuses**
-   - Open the separate Owner Control Panel at `/owner-admin`.
-   - Sign in using the authorized Owner account (`rmohankiran74@gmail.com`).
-   - Open **Academic Database → Initialize Official Structure** to create the empty `Syllabus Pending` curriculum slots for B.Tech (JNTUH R25) and Degree, then use **Syllabus Management** to upload official syllabus PDFs and publish reviewed extractions.
+## Run Locally on Windows (No Billing Needed)
+1. Install **Node.js LTS** from `https://nodejs.org/`.
+2. Download or clone this project folder onto your Windows PC.
+3. Double-click **`start-windows.bat`** (or run in PowerShell):
+   ```powershell
+   copy .env.example .env
+   npm install
+   npm run dev
+   ```
+4. Add your free `GROQ_API_KEY` to `.env` (and/or enable local Ollama).
+5. Open:
+   - Student Portal: `http://localhost:3000`
+   - Owner Control Panel: `http://localhost:3000/owner-admin`
+6. For a local production test, double-click **`start-windows-prod.bat`** (`npm run build && npm start`).
 
-## Important Security Notice
-Always review and harden `firestore.rules` and `storage.rules` before sharing the application broadly.
+## Firebase Safety Checklist (Keep Project Free)
+- **Project ID**: `all-one-e3299` (do **not** delete it and do **not** upgrade to Blaze).
+- In **Firebase Console → Authentication → Settings → Authorized domains**, make sure `localhost` and any future free hosting domain are listed.
+- Keep **Email/Password** and **Google** sign-in enabled under **Authentication → Sign-in method**.
+- Review `firestore.rules` and `storage.rules` before sharing the app publicly.
 
+## What Runs Free vs What Needs a Server
+
+| Feature | Can Run Without a Paid Server? | How |
+| --- | --- | --- |
+| React UI, login, B.Tech & Degree syllabus, search, bookmarks, progress, Math History | **Yes** | Firebase Spark free tier + static hosting (`firebase.json` or local PC) |
+| KaTeX math rendering & print-to-PDF export | **Yes** | Runs 100% in the browser |
+| AI Tutor, Mathematics AI 7-step solver, PDF question extraction, image recognition, Owner PDF extraction | **Needs Node.js backend** | Must run `server.ts` / `dist-server/server.mjs` locally on Windows or on a free-tier Node.js host |
+| Deterministic `mathjs` verification & token checks | **Needs Node.js backend** | Runs safely inside the Express backend (no paid API) |
+| Local Ollama AI fallback | **Local PC only** | Runs free on your Windows PC; cannot run inside small cloud free containers |
+
+## Ready-to-Use Future Free Hosting Configs
+Always verify current free-tier limits before deploying:
+- **Option A — Single Node.js Service (`render.yaml`)**: Push to GitHub and connect on Render as a free Web Service (`npm install && npm run build`, start `npm start`, health check `/api/health`). Add `GROQ_API_KEY` privately in the host's environment panel. Note: free web services may sleep after inactivity.
+- **Option B — Portable Container (`Dockerfile`)**: Builds the React frontend (`dist/`) and Express server (`dist-server/server.mjs`) into one image with `.dockerignore` excluding `.env` files.
+- **Option C — Split Hosting (`firebase.json` Spark + separate Node.js backend)**: Host only the static `dist/` frontend on Firebase Hosting Spark (no Cloud Functions, no Blaze). Set `VITE_API_BASE_URL` at build time to your Node.js backend URL and set `ALLOWED_ORIGINS` on the backend to your exact frontend domain.

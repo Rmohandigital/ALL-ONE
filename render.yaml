@@ -1,0 +1,30 @@
+# Render Free Web Service Blueprint (Single Node.js server serving frontend + /api/*)
+# Note: Check Render's current free-tier terms and limits before deploying.
+# Free web services may spin down after inactivity and wake up on the next request.
+# NEVER commit API keys here — enter them privately in Render's Environment dashboard.
+
+services:
+  - type: web
+    name: all-one-academic-platform
+    runtime: node
+    plan: free
+    buildCommand: npm install && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: GROQ_API_KEY
+        sync: false
+      - key: GROQ_FAST_MODEL
+        value: ""
+      - key: GROQ_MODEL
+        value: ""
+      - key: SAMBANOVA_API_KEY
+        sync: false
+      - key: SAMBANOVA_MODEL
+        value: ""
+      - key: ENABLE_OLLAMA
+        value: "false"
+      - key: ALLOWED_ORIGINS
+        value: ""

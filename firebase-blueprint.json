@@ -771,6 +771,71 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["logId", "actorUid", "actorEmail", "action", "targetType", "targetId", "summary", "createdAt"]
+    },
+    "MathHistory": {
+      "title": "MathHistory",
+      "description": "User-private saved ALL ONE Mathematics AI solution record.",
+      "type": "object",
+      "properties": {
+        "historyId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "question": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000
+        },
+        "topicCategory": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["beginner", "student", "expert"]
+        },
+        "programmeId": {
+          "type": "string",
+          "enum": ["", "btech", "degree"]
+        },
+        "subjectId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "subjectName": {
+          "type": "string",
+          "maxLength": 180
+        },
+        "finalAnswerPlain": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "verifiedByEngine": {
+          "type": "boolean"
+        },
+        "providerUsed": {
+          "type": "string",
+          "enum": ["groq", "sambanova", "ollama", "none"]
+        },
+        "solutionJson": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["historyId", "userId", "question", "topicCategory", "mode", "programmeId", "subjectId", "subjectName", "finalAnswerPlain", "verifiedByEngine", "providerUsed", "solutionJson", "createdAt"]
     }
   },
   "firestore": {
@@ -785,6 +850,10 @@
     "/users/{uid}/progress/{progressId}": {
       "schema": { "$ref": "#/entities/TopicProgress" },
       "description": "User-private topic completion records."
+    },
+    "/users/{uid}/mathHistory/{historyId}": {
+      "schema": { "$ref": "#/entities/MathHistory" },
+      "description": "User-private saved ALL ONE Mathematics AI step-by-step solutions."
     },
     "/programmes/{programmeId}": {
       "schema": { "$ref": "#/entities/Programme" },

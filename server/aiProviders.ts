@@ -1,18 +1,20 @@
 import { extractText, getDocumentProxy } from 'unpdf';
 
-export type AIProviderId = 'groq' | 'sambanova' | 'gemini' | 'none';
-export type ActiveProviderId = 'groq' | 'sambanova';
+export type AIProviderId = 'groq' | 'sambanova' | 'ollama' | 'gemini' | 'none';
+export type ActiveProviderId = 'groq' | 'sambanova' | 'ollama';
 
 export interface ProviderStatus {
   gemini: false; // Completely disabled by policy — never called
   groq: boolean;
   sambanova: boolean;
+  ollama: boolean;
   primaryProvider: AIProviderId;
   backupProvider: AIProviderId;
   disabledProviders: string[];
   models: {
     groq: string;
     sambanova: string;
+    ollama: string;
   };
   statusMessage: string;
 }
@@ -319,6 +321,19 @@ async function buildResolvedProviderChain(mode: 'fast' | 'accurate'): Promise<Pr
     });
   }
 
+  const ollamaEnabled = process.env.ENABLE_OLLAMA === 'true';
+  if (ollamaEnabled) {
+    const rawOllamaUrl = (process.env.OLLAMA_BASE_URL || 'http://localhost:11434').trim().replace(/\/+$/, '');
+    const ollamaModel = sanitizeModelOverride(process.env.OLLAMA_MODEL, 'llama3.2:3b');
+    chain.push({
+      id: 'ollama',
+      label: 'Local Ollama',
+      endpoint: `${rawOllamaUrl}/v1/chat/completions`,
+      model: ollamaModel,
+      getApiKey: () => 'ollama-local',
+    });
+  }
+
   return chain;
 }
 
@@ -386,36 +401,49 @@ function buildCacheKey(prefix: string, parts: (string | number | undefined)[]): 
 export function getAIProviderStatus(): ProviderStatus {
   const groq = Boolean(getGroqKey());
   const sambanova = Boolean(getSambaNovaKey());
+  const ollama = process.env.ENABLE_OLLAMA === 'true';
 
-  const primaryProvider: AIProviderId = groq ? 'groq' : sambanova ? 'sambanova' : 'none';
-  const backupProvider: AIProviderId = groq && sambanova ? 'sambanova' : 'none';
+  const primaryProvider: AIProviderId = groq
+    ? 'groq'
+    : sambanova
+      ? 'sambanova'
+      : ollama
+        ? 'ollama'
+        : 'none';
+  const backupProvider: AIProviderId =
+    groq && sambanova ? 'sambanova' : (groq || sambanova) && ollama ? 'ollama' : 'none';
 
   const cachedGroq = discoveredModelsCache.get(GROQ_MODELS_ENDPOINT)?.models;
   const groqFastLabel = cachedGroq?.length ? rankChatModels(cachedGroq, 'fast')[0] : getGroqFastModel();
   const groqAccLabel = cachedGroq?.length ? rankChatModels(cachedGroq, 'accurate')[0] : getGroqModel();
   const cachedSamba = discoveredModelsCache.get(SAMBANOVA_MODELS_ENDPOINT)?.models;
   const sambaLabel = cachedSamba?.length ? rankChatModels(cachedSamba, 'accurate')[0] : getSambaNovaModel();
+  const ollamaLabel = ollama ? sanitizeModelOverride(process.env.OLLAMA_MODEL, 'llama3.2:3b') : 'disabled';
 
   let statusMessage =
-    'No active AI provider configured. Set GROQ_API_KEY (primary) and SAMBANOVA_API_KEY (backup) on the server.';
+    'No active free AI provider configured. Set GROQ_API_KEY (primary), optional SAMBANOVA_API_KEY, or ENABLE_OLLAMA=true.';
   if (groq && sambanova) {
-    statusMessage = `Groq primary ready (${groqFastLabel} fast / ${groqAccLabel} math & PDF) · SambaNova backup (${sambaLabel}) · Gemini disabled.`;
+    statusMessage = `Groq primary ready (${groqFastLabel} fast / ${groqAccLabel} math & PDF) · SambaNova backup (${sambaLabel})${ollama ? ` · Local Ollama (${ollamaLabel})` : ''} · Gemini & OpenAI disabled.`;
   } else if (groq) {
-    statusMessage = `Groq primary ready (${groqFastLabel} fast / ${groqAccLabel} math & PDF) · SambaNova backup not configured · Gemini disabled.`;
+    statusMessage = `Groq primary ready (${groqFastLabel} fast / ${groqAccLabel} math & PDF)${ollama ? ` · Local Ollama (${ollamaLabel})` : ' · SambaNova backup not configured'} · Gemini & OpenAI disabled.`;
   } else if (sambanova) {
-    statusMessage = `Groq key missing — SambaNova active as backup (${sambaLabel}) · Gemini disabled.`;
+    statusMessage = `Groq key missing — SambaNova active as backup (${sambaLabel}) · Gemini & OpenAI disabled.`;
+  } else if (ollama) {
+    statusMessage = `Local Ollama active (${ollamaLabel}) — zero-cost offline mode · Gemini & OpenAI disabled.`;
   }
 
   return {
     gemini: false,
     groq,
     sambanova,
+    ollama,
     primaryProvider,
     backupProvider,
-    disabledProviders: ['gemini'],
+    disabledProviders: ['gemini', 'openai'],
     models: {
       groq: `${groqFastLabel} / ${groqAccLabel}`,
       sambanova: sambaLabel,
+      ollama: ollamaLabel,
     },
     statusMessage,
   };

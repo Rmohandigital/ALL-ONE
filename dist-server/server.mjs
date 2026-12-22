@@ -34,6 +34,7 @@ var MODEL_DISCOVERY_TTL_MS = 10 * 60 * 1e3;
 var FAST_MODEL_PREFERENCE = [
   "llama-3.1-8b-instant",
   "openai/gpt-oss-20b",
+  "qwen/qwen3.8-27b",
   "qwen/qwen3-32b",
   "meta-llama/llama-4-scout-17b-16e-instruct",
   "llama-3.3-70b-versatile",
@@ -45,6 +46,7 @@ var FAST_MODEL_PREFERENCE = [
 var ACCURATE_MODEL_PREFERENCE = [
   "openai/gpt-oss-120b",
   "llama-3.3-70b-versatile",
+  "qwen/qwen3.8-27b",
   "meta-llama/llama-4-maverick-17b-128e-instruct",
   "qwen/qwen3-32b",
   "qwen-qwq-32b",
@@ -187,6 +189,18 @@ async function buildResolvedProviderChain(mode) {
       getApiKey: getSambaNovaKey
     });
   }
+  const ollamaEnabled = process.env.ENABLE_OLLAMA === "true";
+  if (ollamaEnabled) {
+    const rawOllamaUrl = (process.env.OLLAMA_BASE_URL || "http://localhost:11434").trim().replace(/\/+$/, "");
+    const ollamaModel = sanitizeModelOverride(process.env.OLLAMA_MODEL, "llama3.2:3b");
+    chain.push({
+      id: "ollama",
+      label: "Local Ollama",
+      endpoint: `${rawOllamaUrl}/v1/chat/completions`,
+      model: ollamaModel,
+      getApiKey: () => "ollama-local"
+    });
+  }
   return chain;
 }
 async function probeLiveProviders() {
@@ -239,26 +253,37 @@ function buildCacheKey(prefix, parts) {
 function getAIProviderStatus() {
   const groq = Boolean(getGroqKey());
   const sambanova = Boolean(getSambaNovaKey());
-  const primaryProvider = groq ? "groq" : sambanova ? "sambanova" : "none";
-  const backupProvider = groq && sambanova ? "sambanova" : "none";
-  let statusMessage = "No active AI provider configured. Set GROQ_API_KEY (primary) and SAMBANOVA_API_KEY (backup) on the server.";
+  const ollama = process.env.ENABLE_OLLAMA === "true";
+  const primaryProvider = groq ? "groq" : sambanova ? "sambanova" : ollama ? "ollama" : "none";
+  const backupProvider = groq && sambanova ? "sambanova" : (groq || sambanova) && ollama ? "ollama" : "none";
+  const cachedGroq = discoveredModelsCache.get(GROQ_MODELS_ENDPOINT)?.models;
+  const groqFastLabel = cachedGroq?.length ? rankChatModels(cachedGroq, "fast")[0] : getGroqFastModel();
+  const groqAccLabel = cachedGroq?.length ? rankChatModels(cachedGroq, "accurate")[0] : getGroqModel();
+  const cachedSamba = discoveredModelsCache.get(SAMBANOVA_MODELS_ENDPOINT)?.models;
+  const sambaLabel = cachedSamba?.length ? rankChatModels(cachedSamba, "accurate")[0] : getSambaNovaModel();
+  const ollamaLabel = ollama ? sanitizeModelOverride(process.env.OLLAMA_MODEL, "llama3.2:3b") : "disabled";
+  let statusMessage = "No active free AI provider configured. Set GROQ_API_KEY (primary), optional SAMBANOVA_API_KEY, or ENABLE_OLLAMA=true.";
   if (groq && sambanova) {
-    statusMessage = `Groq primary ready (${getGroqFastModel()} fast / ${getGroqModel()} math & PDF) \xB7 SambaNova backup ready (${getSambaNovaModel()}) \xB7 Gemini disabled.`;
+    statusMessage = `Groq primary ready (${groqFastLabel} fast / ${groqAccLabel} math & PDF) \xB7 SambaNova backup (${sambaLabel})${ollama ? ` \xB7 Local Ollama (${ollamaLabel})` : ""} \xB7 Gemini & OpenAI disabled.`;
   } else if (groq) {
-    statusMessage = `Groq primary ready (${getGroqFastModel()} fast / ${getGroqModel()} math & PDF) \xB7 SambaNova backup not configured \xB7 Gemini disabled.`;
+    statusMessage = `Groq primary ready (${groqFastLabel} fast / ${groqAccLabel} math & PDF)${ollama ? ` \xB7 Local Ollama (${ollamaLabel})` : " \xB7 SambaNova backup not configured"} \xB7 Gemini & OpenAI disabled.`;
   } else if (sambanova) {
-    statusMessage = `Groq key missing \u2014 SambaNova active as backup (${getSambaNovaModel()}) \xB7 Gemini disabled.`;
+    statusMessage = `Groq key missing \u2014 SambaNova active as backup (${sambaLabel}) \xB7 Gemini & OpenAI disabled.`;
+  } else if (ollama) {
+    statusMessage = `Local Ollama active (${ollamaLabel}) \u2014 zero-cost offline mode \xB7 Gemini & OpenAI disabled.`;
   }
   return {
     gemini: false,
     groq,
     sambanova,
+    ollama,
     primaryProvider,
     backupProvider,
-    disabledProviders: ["gemini"],
+    disabledProviders: ["gemini", "openai"],
     models: {
-      groq: `${getGroqFastModel()} / ${getGroqModel()}`,
-      sambanova: getSambaNovaModel()
+      groq: `${groqFastLabel} / ${groqAccLabel}`,
+      sambanova: sambaLabel,
+      ollama: ollamaLabel
     },
     statusMessage
   };
@@ -298,12 +323,17 @@ async function callOpenAICompatible(endpoint, apiKey, model, systemPrompt, userP
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), options?.timeoutMs ?? PROVIDER_TIMEOUT_MS);
   const useJsonMode = options?.useJsonMode !== false;
+  const isGptOss = /gpt-oss/i.test(model);
+  const isReasoningModel = /gpt-oss|qwen3|qwq|deepseek-r1/i.test(model);
+  const useReasoningEffort = options?.useReasoningEffort !== false && isGptOss;
+  const effectiveMaxTokens = isReasoningModel ? Math.max(options?.maxTokens ?? 0, options?.mode === "fast" ? 3e3 : 4500) : options?.maxTokens;
   try {
     const bodyPayload = {
       model,
       ...useJsonMode ? { response_format: { type: "json_object" } } : {},
       temperature: options?.temperature ?? 0.2,
-      ...options?.maxTokens ? { max_tokens: options.maxTokens } : {},
+      ...effectiveMaxTokens ? { max_tokens: effectiveMaxTokens } : {},
+      ...useReasoningEffort ? { reasoning_effort: options?.mode === "fast" ? "low" : "medium" } : {},
       messages: [
         { role: "system", content: systemPrompt },
         { role: "user", content: userPrompt }
@@ -320,6 +350,13 @@ async function callOpenAICompatible(endpoint, apiKey, model, systemPrompt, userP
     });
     if (!response.ok) {
       const errText = await response.text().catch(() => "");
+      if (useReasoningEffort && response.status === 400 && /reasoning_effort|unknown|unrecognized/i.test(errText)) {
+        clearTimeout(timeout);
+        return await callOpenAICompatible(endpoint, apiKey, model, systemPrompt, userPrompt, {
+          ...options,
+          useReasoningEffort: false
+        });
+      }
       if (useJsonMode && response.status === 400 && /response_format|json_validate_failed|json_object|structured/i.test(errText)) {
         clearTimeout(timeout);
         return await callOpenAICompatible(endpoint, apiKey, model, systemPrompt, userPrompt, {
@@ -381,7 +418,8 @@ async function executeWithFailover(params) {
         {
           temperature: params.temperature,
           timeoutMs: params.timeoutMs ?? (params.mode === "fast" ? FAST_PROVIDER_TIMEOUT_MS : PROVIDER_TIMEOUT_MS),
-          maxTokens: params.maxTokens
+          maxTokens: params.maxTokens,
+          mode: params.mode ?? "accurate"
         }
       );
       const parsed = safeJsonParse(raw);
@@ -797,15 +835,625 @@ async function runTopicAnswerGeneration(input) {
   }
 }
 
+// server/mathVerifier.ts
+import { create, all } from "mathjs";
+var math = create(all, { number: "number", precision: 64 });
+var safeEvaluate = math.evaluate;
+var UNSAFE_EXPR_REGEX = /(import|createUnit|evaluate|parse|compile|simplify|constructor|prototype|__proto__|process|require|global|window|document)/i;
+function isSafeMathString(expr) {
+  if (!expr || expr.length > 300) return false;
+  if (UNSAFE_EXPR_REGEX.test(expr)) return false;
+  return /^[0-9a-zA-Z\s+\-*/^().,[\]=_√πe×÷−–]+$/.test(expr);
+}
+function normalizeInput(raw) {
+  return raw.replace(/×/g, "*").replace(/÷/g, "/").replace(/[−–]/g, "-").replace(/π/g, "pi").replace(/√\s*\(/g, "sqrt(").replace(/√([0-9a-zA-Z]+)/g, "sqrt($1)").replace(/²/g, "^2").replace(/³/g, "^3").replace(/\blog10\s*\(/gi, "__LOG10__(").replace(/\blog2\s*\(/gi, "__LOG2__(").replace(/(\d)([a-zA-Z(])/g, "$1*$2").replace(/\)(\d|\(|[a-zA-Z])/g, ")*$1").replace(/__LOG10__\(/g, "log10(").replace(/__LOG2__\(/g, "log2(").trim();
+}
+function formatNum(val) {
+  if (!Number.isFinite(val)) return String(val);
+  if (Math.abs(val) < 1e-12) return "0";
+  if (Math.abs(val - Math.round(val)) < 1e-9) return String(Math.round(val));
+  return Number(val.toFixed(6)).toString();
+}
+function stripQuestionPrefix(raw) {
+  return raw.replace(/^(solve|evaluate|compute|calculate|find|differentiate|integrate|simplify|verify|check|determinant of|det of|inverse of|derivative of)\s*:?\s*/i, "").trim();
+}
+function tryVerifyLinearEquation(cleaned) {
+  if (!cleaned.includes("=")) return null;
+  const parts = cleaned.split("=");
+  if (parts.length !== 2) return null;
+  const lhsRaw = normalizeInput(parts[0]);
+  const rhsRaw = normalizeInput(parts[1]);
+  if (!isSafeMathString(lhsRaw) || !isSafeMathString(rhsRaw)) return null;
+  const vars = Array.from(
+    new Set(`${lhsRaw} ${rhsRaw}`.match(/\b[a-zA-Z]\b/g) || [])
+  ).filter((v2) => v2 !== "e" && v2 !== "i");
+  if (vars.length !== 1) return null;
+  const v = vars[0];
+  if (new RegExp(`\\^|sin|cos|tan|log|exp|sqrt|${v}\\s*\\*\\s*${v}`, "i").test(`${lhsRaw} ${rhsRaw}`)) {
+    return null;
+  }
+  try {
+    const f = (val) => {
+      const scope = { [v]: val };
+      const l = Number(safeEvaluate(lhsRaw, scope));
+      const r = Number(safeEvaluate(rhsRaw, scope));
+      return l - r;
+    };
+    const f0 = f(0);
+    const f1 = f(1);
+    const f2 = f(2);
+    if (Math.abs(f2 - f1 - (f1 - f0)) > 1e-7) return null;
+    const slope = f1 - f0;
+    if (Math.abs(slope) < 1e-12) return null;
+    const root = -f0 / slope;
+    const lhsCheck = Number(safeEvaluate(lhsRaw, { [v]: root }));
+    const rhsCheck = Number(safeEvaluate(rhsRaw, { [v]: root }));
+    const passed = Number.isFinite(root) && Math.abs(lhsCheck - rhsCheck) < 1e-7;
+    return {
+      checked: true,
+      passed,
+      category: "linear_equation",
+      method: "Exact substitution back into both sides (LHS = RHS)",
+      computedResult: `${v} = ${formatNum(root)}`,
+      checkDetails: `Substituting ${v} = ${formatNum(root)}: LHS = ${formatNum(lhsCheck)}, RHS = ${formatNum(rhsCheck)} (${passed ? "match \u2713" : "mismatch"}).`,
+      stepsHint: [
+        `Original equation: ${parts[0].trim()} = ${parts[1].trim()}`,
+        `Slope (coefficient of ${v}): ${formatNum(slope)}, Constant shift: ${formatNum(f0)}`,
+        `Solution: ${v} = ${formatNum(root)}`,
+        `Check: LHS (${formatNum(lhsCheck)}) = RHS (${formatNum(rhsCheck)})`
+      ]
+    };
+  } catch {
+    return null;
+  }
+}
+function tryVerifyQuadraticEquation(cleaned) {
+  if (!cleaned.includes("=")) return null;
+  const parts = cleaned.split("=");
+  if (parts.length !== 2) return null;
+  const lhsRaw = normalizeInput(parts[0]);
+  const rhsRaw = normalizeInput(parts[1]);
+  if (!isSafeMathString(lhsRaw) || !isSafeMathString(rhsRaw)) return null;
+  if (!/\^2/.test(`${lhsRaw} ${rhsRaw}`)) return null;
+  if (/\^[3-9]|sin|cos|tan|log|exp|sqrt/i.test(`${lhsRaw} ${rhsRaw}`)) return null;
+  const vars = Array.from(
+    new Set(`${lhsRaw} ${rhsRaw}`.match(/\b[a-zA-Z]\b/g) || [])
+  ).filter((v2) => v2 !== "e" && v2 !== "i");
+  if (vars.length !== 1) return null;
+  const v = vars[0];
+  try {
+    const f = (val) => {
+      const scope = { [v]: val };
+      return Number(safeEvaluate(lhsRaw, scope)) - Number(safeEvaluate(rhsRaw, scope));
+    };
+    const f0 = f(0);
+    const f1 = f(1);
+    const fm1 = f(-1);
+    const f2 = f(2);
+    const c = f0;
+    const a = (f1 + fm1 - 2 * c) / 2;
+    const b = (f1 - fm1) / 2;
+    if (Math.abs(a) < 1e-10) return null;
+    if (Math.abs(a * 4 + b * 2 + c - f2) > 1e-6) return null;
+    const disc = b * b - 4 * a * c;
+    if (disc >= 0) {
+      const sqrtD = Math.sqrt(disc);
+      const r1 = (-b + sqrtD) / (2 * a);
+      const r2 = (-b - sqrtD) / (2 * a);
+      const err1 = Math.abs(f(r1));
+      const err2 = Math.abs(f(r2));
+      const passed = err1 < 1e-6 && err2 < 1e-6;
+      const resultStr = Math.abs(r1 - r2) < 1e-9 ? `${v} = ${formatNum(r1)} (repeated root)` : `${v} = ${formatNum(r1)}, ${formatNum(r2)}`;
+      return {
+        checked: true,
+        passed,
+        category: "quadratic_equation",
+        method: "Quadratic formula + direct substitution check for both roots",
+        computedResult: resultStr,
+        checkDetails: `Standard form: ${formatNum(a)}${v}\xB2 + ${formatNum(b)}${v} + ${formatNum(c)} = 0; Discriminant \u0394 = ${formatNum(disc)}; Residuals: ${err1.toExponential(2)}, ${err2.toExponential(2)}.`,
+        stepsHint: [
+          `Standard form: ${formatNum(a)}${v}^2 + (${formatNum(b)})${v} + (${formatNum(c)}) = 0`,
+          `Discriminant \u0394 = b\xB2 - 4ac = ${formatNum(disc)}`,
+          `Roots: ${resultStr}`
+        ]
+      };
+    }
+    const real = -b / (2 * a);
+    const imag = Math.sqrt(-disc) / (2 * a);
+    return {
+      checked: true,
+      passed: true,
+      category: "quadratic_equation",
+      method: "Quadratic formula with negative discriminant (complex conjugate roots)",
+      computedResult: `${v} = ${formatNum(real)} \xB1 ${formatNum(imag)}i`,
+      checkDetails: `Standard form: ${formatNum(a)}${v}\xB2 + ${formatNum(b)}${v} + ${formatNum(c)} = 0; Discriminant \u0394 = ${formatNum(disc)} < 0, giving complex conjugate roots.`,
+      stepsHint: [
+        `Standard form: ${formatNum(a)}${v}^2 + (${formatNum(b)})${v} + (${formatNum(c)}) = 0`,
+        `Discriminant \u0394 = ${formatNum(disc)} < 0`,
+        `Complex roots: ${v} = ${formatNum(real)} \xB1 ${formatNum(imag)}i`
+      ]
+    };
+  } catch {
+    return null;
+  }
+}
+function tryVerifyMatrix(raw) {
+  const matMatch = raw.match(/\[\s*\[[\d\s,.\-+/*]+\](?:\s*,\s*\[[\d\s,.\-+/*]+\])+\s*\]/);
+  if (!matMatch) return null;
+  const matStr = normalizeInput(matMatch[0]);
+  if (!isSafeMathString(matStr)) return null;
+  try {
+    const matrix = safeEvaluate(matStr);
+    const arr = typeof matrix?.toArray === "function" ? matrix.toArray() : matrix;
+    if (!Array.isArray(arr) || !Array.isArray(arr[0])) return null;
+    const rows = arr.length;
+    const cols = arr[0].length;
+    if (rows !== cols || rows > 5) return null;
+    const detVal = Number(math.det(arr));
+    let traceVal = 0;
+    for (let i = 0; i < rows; i++) traceVal += Number(arr[i][i]);
+    const hints = [
+      `Determinant det(A) = ${formatNum(detVal)}`,
+      `Trace tr(A) = ${formatNum(traceVal)}`
+    ];
+    let details = `For ${rows}\xD7${cols} matrix A: det(A) = ${formatNum(detVal)}, trace(A) = ${formatNum(traceVal)}.`;
+    let computed = `det(A) = ${formatNum(detVal)}, tr(A) = ${formatNum(traceVal)}`;
+    if (/inverse|inv\b|a\^-1|a\^{-1}/i.test(raw) && Math.abs(detVal) > 1e-10) {
+      const invArr = math.inv(arr);
+      const prod = math.multiply(arr, invArr);
+      let maxErr = 0;
+      for (let i = 0; i < rows; i++) {
+        for (let j = 0; j < cols; j++) {
+          maxErr = Math.max(maxErr, Math.abs(prod[i][j] - (i === j ? 1 : 0)));
+        }
+      }
+      const roundedInv = invArr.map((r) => r.map((v) => Number(v.toFixed(4))));
+      computed = `A\u207B\xB9 = ${JSON.stringify(roundedInv)}`;
+      details += ` Checked A\xB7A\u207B\xB9 = I (max error ${maxErr.toExponential(2)}).`;
+      hints.push(`Verified A \xB7 A\u207B\xB9 = I`);
+    } else if (/eigen/i.test(raw) && rows <= 4) {
+      const eigResult = math.eigs(arr);
+      const vals = (Array.isArray(eigResult.values) ? eigResult.values : []).map(
+        (v) => typeof v === "number" ? formatNum(v) : String(v)
+      );
+      if (vals.length > 0) {
+        computed = `\u03BB = ${vals.join(", ")}`;
+        details += ` Eigenvalues: ${vals.join(", ")} (sum should match trace ${formatNum(traceVal)}).`;
+        hints.push(`Eigenvalues: ${vals.join(", ")}`);
+      }
+    }
+    return {
+      checked: true,
+      passed: Number.isFinite(detVal),
+      category: "matrix",
+      method: "Exact linear algebra verification via mathjs",
+      computedResult: computed,
+      checkDetails: details,
+      stepsHint: hints
+    };
+  } catch {
+    return null;
+  }
+}
+function tryVerifyDerivative(raw) {
+  const m = raw.match(/d\/d([a-zA-Z])\s*\(?([^=?]+)\)?/i) || raw.match(/(?:differentiate|derivative of)\s+([^=?]+?)(?:\s+(?:with respect to|w\.r\.t\.?)\s+([a-zA-Z]))?$/i);
+  if (!m) return null;
+  const isLeibniz = /^d\/d/i.test(raw.trim());
+  const variable = (isLeibniz ? m[1] : m[2] || "x").trim();
+  let inner = (isLeibniz ? m[2] : m[1]).trim();
+  const openCount = (inner.match(/\(/g) || []).length;
+  const closeCount = (inner.match(/\)/g) || []).length;
+  if (closeCount > openCount && inner.endsWith(")")) {
+    inner = inner.slice(0, -1).trim();
+  }
+  const exprRaw = normalizeInput(inner);
+  if (!isSafeMathString(exprRaw) || !/^[a-zA-Z]$/.test(variable)) return null;
+  try {
+    const derivNode = math.derivative(exprRaw, variable);
+    const derivStr = derivNode.toString();
+    const pt = 1.37;
+    const h = 1e-6;
+    const fPlus = Number(safeEvaluate(exprRaw, { [variable]: pt + h }));
+    const fMinus = Number(safeEvaluate(exprRaw, { [variable]: pt - h }));
+    const numeric = (fPlus - fMinus) / (2 * h);
+    const symbolicAtPt = Number(derivNode.evaluate({ [variable]: pt }));
+    const passed = Number.isFinite(numeric) && Number.isFinite(symbolicAtPt) && Math.abs(numeric - symbolicAtPt) < 1e-4;
+    return {
+      checked: true,
+      passed,
+      category: "differentiation",
+      method: "Symbolic differentiation cross-checked against central finite difference",
+      computedResult: `d/d${variable} = ${derivStr}`,
+      checkDetails: `At ${variable} = ${pt}: symbolic = ${formatNum(symbolicAtPt)}, numeric finite-difference = ${formatNum(numeric)} (${passed ? "match \u2713" : "check domain"}).`,
+      stepsHint: [
+        `Expression: ${exprRaw}`,
+        `Symbolic derivative: ${derivStr}`
+      ]
+    };
+  } catch {
+    return null;
+  }
+}
+function tryVerifyDefiniteIntegral(raw) {
+  const m = raw.match(
+    /(?:integrate|evaluate\s+integral|integral\s+of)\s+([^=?]+?)\s+(?:dx|dt|dy)?\s*from\s+([\-0-9./pi]+)\s+to\s+([\-0-9./pi]+)/i
+  );
+  if (!m) return null;
+  const exprRaw = normalizeInput(m[1].trim());
+  const aRaw = normalizeInput(m[2].trim());
+  const bRaw = normalizeInput(m[3].trim());
+  if (!isSafeMathString(exprRaw) || !isSafeMathString(aRaw) || !isSafeMathString(bRaw)) return null;
+  try {
+    const a = Number(safeEvaluate(aRaw));
+    const b = Number(safeEvaluate(bRaw));
+    if (!Number.isFinite(a) || !Number.isFinite(b)) return null;
+    const n = 200;
+    const h = (b - a) / n;
+    let sum = 0;
+    for (let i = 0; i <= n; i++) {
+      const x = a + i * h;
+      const val = Number(safeEvaluate(exprRaw, { x }));
+      if (!Number.isFinite(val)) return null;
+      const coeff = i === 0 || i === n ? 1 : i % 2 === 1 ? 4 : 2;
+      sum += coeff * val;
+    }
+    const integralVal = h / 3 * sum;
+    return {
+      checked: true,
+      passed: Number.isFinite(integralVal),
+      category: "integration",
+      method: `Composite Simpson's Rule numerical quadrature (n = ${n})`,
+      computedResult: `\u2248 ${formatNum(integralVal)}`,
+      checkDetails: `Numerical estimate of \u222B from ${formatNum(a)} to ${formatNum(b)} of (${exprRaw}) dx \u2248 ${formatNum(integralVal)}.`,
+      stepsHint: [`Numerical reference value: ${formatNum(integralVal)}`]
+    };
+  } catch {
+    return null;
+  }
+}
+function tryVerifyArithmetic(cleaned) {
+  if (cleaned.includes("=")) return null;
+  const exprRaw = normalizeInput(cleaned);
+  if (!isSafeMathString(exprRaw)) return null;
+  if (!/\d/.test(exprRaw) || !/[+\-*/^]/.test(exprRaw)) return null;
+  const cleanedLetters = exprRaw.replace(/\b(sin|cos|tan|asin|acos|atan|sqrt|log|log10|ln|abs|exp|pi|e|factorial)\b/gi, "");
+  if (/[a-zA-Z]/.test(cleanedLetters)) return null;
+  try {
+    const val = safeEvaluate(exprRaw.replace(/\bln\(/gi, "log("));
+    if (typeof val === "number" && Number.isFinite(val)) {
+      return {
+        checked: true,
+        passed: true,
+        category: "arithmetic",
+        method: "Exact safe numeric evaluation via mathjs",
+        computedResult: formatNum(val),
+        checkDetails: `${exprRaw} = ${formatNum(val)} verified directly.`,
+        stepsHint: [`Result: ${formatNum(val)}`]
+      };
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+function verifyMathProblem(rawQuestion) {
+  const question = rawQuestion.trim();
+  const cleaned = stripQuestionPrefix(question);
+  return tryVerifyMatrix(question) || tryVerifyQuadraticEquation(cleaned) || tryVerifyLinearEquation(cleaned) || tryVerifyDerivative(question) || tryVerifyDefiniteIntegral(question) || tryVerifyArithmetic(cleaned) || {
+    checked: false,
+    passed: null,
+    category: "none",
+    method: "Manual / symbolic verification recommended",
+    computedResult: "",
+    checkDetails: "This word/symbolic problem could not be independently evaluated by the numeric math engine. Please review each algebraic step carefully.",
+    stepsHint: []
+  };
+}
+
+// server/mathSolverService.ts
+var MODE_INSTRUCTIONS = {
+  beginner: "BEGINNER MODE: Use very simple, everyday English. Break EVERY algebraic step down into tiny atomic steps (even moving a term or dividing both sides). Explain what every operation means and why we do it.",
+  student: "STUDENT MODE: University-level exam-ready solution. Show exact formulas, clear substitutions, ALL intermediate calculations, neat step numbering, and concise explanations suitable for B.Tech / Degree exams.",
+  expert: "EXPERT MODE: Rigorous mathematical notation, concise formal derivations, edge-case/domain analysis, optimal solution technique, and an alternative verification or proof method when genuinely valuable."
+};
+var MATH_SOLVER_SYSTEM_PROMPT = `You are "ALL ONE Mathematics AI" \u2014 an expert university mathematics professor and engineering mathematics tutor.
+Your #1 priority is MATHEMATICAL ACCURACY and NEVER SKIPPING CALCULATION STEPS.
+
+STRICT PEDAGOGICAL & ACCURACY RULES:
+1. NEVER jump directly from the question to the final answer. Show EVERY intermediate algebraic, matrix, calculus, probability, or numerical step in exact order.
+2. Preserve exact fractions when appropriate, signs, brackets, powers, domains, restrictions, and units.
+3. NEVER invent missing values or guess unreadable symbols. If the question is genuinely ambiguous, incomplete, or unreadable, set needsClarification=true and explain clearly in clarificationMessage what the student should clarify.
+4. Format ALL mathematical expressions in valid LaTeX:
+   - Inline math: $...$
+   - Display equations: $$...$$
+   - Matrices: $$\\begin{bmatrix} a & b \\\\ c & d \\end{bmatrix}$$
+   - Fractions: \\frac{a}{b}, Integrals: \\int_{a}^{b} f(x)\\,dx
+   - Double-escape every backslash inside JSON strings (e.g., \\\\frac, \\\\begin{bmatrix}).
+5. If a deterministic Math Engine verification result is supplied in the prompt, CHECK your final answer against it carefully and fix any arithmetic discrepancy before responding.
+6. Provide alternativeMethod ONLY when a genuinely distinct, practical second method exists (otherwise set alternativeMethod to null).
+7. Return ONLY valid JSON matching the exact schema requested.`;
+function normalizeStringArray(val, maxLen) {
+  if (!Array.isArray(val)) return [];
+  return val.map((item) => String(item ?? "").trim()).filter(Boolean).slice(0, maxLen);
+}
+function normalizeMathSolution(parsed, mode, engine, fallbackQuestion) {
+  const needsClarification = Boolean(parsed.needsClarification);
+  const clarificationMessage = String(parsed.clarificationMessage || "").trim().slice(0, 1e3);
+  const s1 = parsed.step1Understand && typeof parsed.step1Understand === "object" ? parsed.step1Understand : {};
+  const s2 = parsed.step2Formula && typeof parsed.step2Formula === "object" ? parsed.step2Formula : {};
+  const s3 = parsed.step3Substitution && typeof parsed.step3Substitution === "object" ? parsed.step3Substitution : {};
+  const s5 = parsed.step5FinalAnswer && typeof parsed.step5FinalAnswer === "object" ? parsed.step5FinalAnswer : {};
+  const s6 = parsed.step6Verification && typeof parsed.step6Verification === "object" ? parsed.step6Verification : {};
+  const rawSteps = Array.isArray(parsed.step4Steps) ? parsed.step4Steps : [];
+  const step4Steps = rawSteps.map((entry, idx) => {
+    const st = entry && typeof entry === "object" ? entry : {};
+    return {
+      stepNumber: Number.isFinite(Number(st.stepNumber)) && Number(st.stepNumber) > 0 ? Math.round(Number(st.stepNumber)) : idx + 1,
+      title: String(st.title || `Step ${idx + 1}`).trim().slice(0, 140),
+      equationLatex: String(st.equationLatex || "").trim().slice(0, 1500),
+      operation: String(st.operation || "").trim().slice(0, 600),
+      why: String(st.why || "").trim().slice(0, 600),
+      resultLatex: String(st.resultLatex || "").trim().slice(0, 1e3)
+    };
+  }).filter((s) => s.equationLatex || s.operation || s.resultLatex).slice(0, 30);
+  let alternativeMethod = null;
+  if (parsed.alternativeMethod && typeof parsed.alternativeMethod === "object") {
+    const alt = parsed.alternativeMethod;
+    const altTitle = String(alt.title || "").trim().slice(0, 160);
+    const altSteps = normalizeStringArray(alt.steps, 15);
+    if (altTitle && altSteps.length > 0) {
+      alternativeMethod = {
+        title: altTitle,
+        steps: altSteps,
+        finalAnswerLatex: String(alt.finalAnswerLatex || "").trim().slice(0, 600),
+        comparison: String(alt.comparison || "").trim().slice(0, 700)
+      };
+    }
+  }
+  const finalPlain = String(s5.plainText || s5.answerLatex || "").trim().slice(0, 600);
+  if (!needsClarification && step4Steps.length === 0 && !finalPlain) {
+    throw new Error("AI returned an incomplete mathematics solution.");
+  }
+  const verifiedByEngine = engine.checked && engine.passed === true;
+  const verificationPassed = engine.checked ? engine.passed : null;
+  const verificationMethod = engine.checked ? engine.method : String(s6.method || "Symbolic / manual review").trim().slice(0, 240);
+  const verificationNote = engine.checked ? engine.checkDetails : String(
+    s6.note || "No automated numeric verification ran for this problem type. Double-check the algebraic steps independently."
+  ).trim().slice(0, 1e3);
+  return {
+    needsClarification,
+    clarificationMessage,
+    interpretedQuestion: String(parsed.interpretedQuestion || fallbackQuestion).trim().slice(0, 1200),
+    topicCategory: String(parsed.topicCategory || "Mathematics").trim().slice(0, 80),
+    step1Understand: {
+      given: normalizeStringArray(s1.given, 12),
+      required: String(s1.required || "").trim().slice(0, 500),
+      conditions: normalizeStringArray(s1.conditions, 8),
+      concepts: normalizeStringArray(s1.concepts, 10)
+    },
+    step2Formula: {
+      formulaLatex: String(s2.formulaLatex || "").trim().slice(0, 1200),
+      whyUsed: String(s2.whyUsed || "").trim().slice(0, 800),
+      symbols: normalizeStringArray(s2.symbols, 12),
+      applicability: String(s2.applicability || "").trim().slice(0, 600)
+    },
+    step3Substitution: {
+      substitutedLatex: String(s3.substitutedLatex || "").trim().slice(0, 1500),
+      explanation: String(s3.explanation || "").trim().slice(0, 800)
+    },
+    step4Steps,
+    step5FinalAnswer: {
+      answerLatex: String(s5.answerLatex || finalPlain).trim().slice(0, 1e3),
+      plainText: finalPlain,
+      units: String(s5.units || "").trim().slice(0, 80),
+      domainOrRestrictions: String(s5.domainOrRestrictions || "").trim().slice(0, 300)
+    },
+    step6Verification: {
+      method: verificationMethod,
+      checkLatex: String(s6.checkLatex || "").trim().slice(0, 1500),
+      passed: verificationPassed,
+      verifiedByEngine,
+      note: verificationNote
+    },
+    step7EasyExplanation: String(parsed.step7EasyExplanation || "").trim().slice(0, 1800),
+    alternativeMethod,
+    engineVerification: engine,
+    mode
+  };
+}
+async function runMathSolver(input) {
+  const mode = input.mode === "beginner" || input.mode === "expert" ? input.mode : "student";
+  const engine = verifyMathProblem(input.followUpContext ? "" : input.question);
+  const contextLines = [
+    input.programmeName ? `Programme: ${input.programmeName}` : "",
+    input.subjectName ? `Subject: ${input.subjectName}${input.subjectCode ? ` (${input.subjectCode})` : ""}` : "",
+    input.unitTitle ? `Unit: ${input.unitTitle}` : "",
+    input.syllabusScope ? `Syllabus Scope: ${input.syllabusScope.slice(0, 800)}` : "",
+    input.followUpContext ? `Previous Solution Context (follow-up question):
+${input.followUpContext.slice(0, 2200)}` : "",
+    engine.checked ? `
+INDEPENDENT MATH ENGINE VERIFICATION (mathjs):
+- Category: ${engine.category}
+- Computed Result: ${engine.computedResult}
+- Details: ${engine.checkDetails}
+- Hints: ${engine.stepsHint.join(" | ")}
+Make sure your final answer matches this verified result.` : ""
+  ].filter(Boolean);
+  const userPrompt = [
+    MODE_INSTRUCTIONS[mode],
+    ...contextLines,
+    "",
+    `MATHEMATICAL QUESTION: ${input.question}`,
+    "",
+    "Return ONLY valid JSON with exact keys:",
+    "{",
+    '  "needsClarification": false,',
+    '  "clarificationMessage": "",',
+    '  "interpretedQuestion": "clear LaTeX restatement",',
+    '  "topicCategory": "e.g., Linear Algebra / Calculus / Algebra / Probability / Differential Equations / Trigonometry",',
+    '  "step1Understand": { "given": ["..."], "required": "...", "conditions": ["..."], "concepts": ["..."] },',
+    '  "step2Formula": { "formulaLatex": "$$...$$", "whyUsed": "...", "symbols": ["symbol: meaning"], "applicability": "..." },',
+    '  "step3Substitution": { "substitutedLatex": "$$...$$", "explanation": "..." },',
+    '  "step4Steps": [ { "stepNumber": 1, "title": "...", "equationLatex": "$$...$$", "operation": "...", "why": "...", "resultLatex": "$...$" } ],',
+    '  "step5FinalAnswer": { "answerLatex": "$$...$$", "plainText": "short plain answer", "units": "", "domainOrRestrictions": "" },',
+    '  "step6Verification": { "method": "...", "checkLatex": "$$...$$", "note": "..." },',
+    '  "step7EasyExplanation": "plain student-friendly explanation of the whole solution",',
+    '  "alternativeMethod": null  // or { "title": "...", "steps": ["..."], "finalAnswerLatex": "$...$", "comparison": "..." } ONLY when genuinely useful',
+    "}"
+  ].join("\n");
+  const result = await executeWithFailover({
+    operationLabel: "ALL ONE Mathematics AI",
+    systemPrompt: MATH_SOLVER_SYSTEM_PROMPT,
+    userPrompt,
+    mode: "accurate",
+    temperature: 0.05,
+    timeoutMs: 28e3,
+    maxTokens: 4200,
+    validate: (parsed) => normalizeMathSolution(parsed, mode, engine, input.question)
+  });
+  return {
+    ...result.data,
+    providerUsed: result.providerUsed,
+    failoverUsed: result.failoverUsed,
+    elapsedMs: result.elapsedMs
+  };
+}
+async function extractMathQuestionsFromPdf(pdfBuffer) {
+  const { text, pageCount } = await extractPdfTextAndPages(pdfBuffer);
+  const cleaned = text.replace(/\r/g, "\n").trim();
+  if (cleaned.length < 15) {
+    throw new Error(
+      "No selectable text was found in this PDF. Please upload a text-based PDF or type/paste the math expression directly."
+    );
+  }
+  const lines = cleaned.split(/\n+/).map((l) => l.trim()).filter((l) => l.length >= 6 && l.length <= 400);
+  const numbered = [];
+  for (const line of lines) {
+    if (/^(Q?\s*\d{1,2}[\.\):]|[\(\[]?[a-z][\)\]]\s+|\d+\s*[\.\)])/i.test(line)) {
+      const q = line.replace(/^(Q?\s*\d{1,2}[\.\):]\s*)/i, "").trim();
+      if (q.length >= 8 && /[0-9=+\-*/^∫∑√]|solve|find|evaluate|prove|differentiate|integrate|matrix|probability|eigen/i.test(q)) {
+        numbered.push(q);
+      }
+    }
+    if (numbered.length >= 20) break;
+  }
+  const questions = numbered.length > 0 ? numbered : lines.filter((l) => /[=+\-*/^]|solve|find|evaluate|prove|differentiate|integrate|matrix|probability|eigen/i.test(l)).slice(0, 12);
+  return {
+    pageCount,
+    rawTextPreview: cleaned.slice(0, 2e3),
+    questions
+  };
+}
+async function recognizeMathFromImage(imageBase64, mimeType) {
+  const groqKey = process.env.GROQ_API_KEY?.trim();
+  if (!groqKey) {
+    return {
+      supported: false,
+      recognizedQuestion: "",
+      unclearNote: "Image recognition requires a free Groq API key with a vision model. Please type or paste the math question below, or upload a text-based PDF.",
+      providerUsed: "none"
+    };
+  }
+  const probe = await probeLiveProviders();
+  const visionModel = probe.groq.availableModels.find(
+    (id) => /(vision|llama-4-scout|llama-4-maverick|llava|vl|pixtral|qwen3\.8)/i.test(id)
+  );
+  if (!visionModel) {
+    return {
+      supported: false,
+      recognizedQuestion: "",
+      unclearNote: "Your current free Groq account does not include an image-reading (vision) model. Under ALL ONE\u2019s zero-cost policy, paid vision APIs are disabled\u2014please type/paste the equation or upload a text-based PDF.",
+      providerUsed: "none"
+    };
+  }
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 2e4);
+  try {
+    const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${groqKey}`
+      },
+      body: JSON.stringify({
+        model: visionModel,
+        temperature: 0.1,
+        max_tokens: 1e3,
+        messages: [
+          {
+            role: "user",
+            content: [
+              {
+                type: "text",
+                text: "Transcribe the mathematical problem shown in this image accurately using plain text and LaTeX ($...$). Do NOT solve it. If any symbol, exponent, sign, or number is unclear, explicitly mark it as [UNCLEAR: ...] and add a short warning. Output ONLY the transcribed question."
+              },
+              {
+                type: "image_url",
+                image_url: { url: `data:${mimeType};base64,${imageBase64}` }
+              }
+            ]
+          }
+        ]
+      }),
+      signal: controller.signal
+    });
+    if (!res.ok) {
+      return {
+        supported: false,
+        recognizedQuestion: "",
+        unclearNote: "The free Groq vision model could not process this image right now. Please double-check the image or type/paste the math problem manually.",
+        providerUsed: "groq"
+      };
+    }
+    const data = await res.json();
+    const text = data.choices?.[0]?.message?.content?.trim() || "";
+    const hasUnclear = /\[UNCLEAR/i.test(text);
+    return {
+      supported: true,
+      recognizedQuestion: text.slice(0, 1500),
+      unclearNote: hasUnclear ? "Some symbols were marked unclear \u2014 please verify and edit the recognized question before solving." : "Please review the recognized equation carefully before clicking Solve Step-by-Step.",
+      providerUsed: "groq"
+    };
+  } catch {
+    return {
+      supported: false,
+      recognizedQuestion: "",
+      unclearNote: "Image recognition timed out on the free provider. Please type/paste the question directly or try a clearer image.",
+      providerUsed: "none"
+    };
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
 // server.ts
 var PORT = Number(process.env.PORT) || 3e3;
 var OWNER_EMAIL = "rmohankiran74@gmail.com";
 var MAX_PDF_BYTES = 15 * 1024 * 1024;
+var MAX_MATH_PDF_BYTES = 10 * 1024 * 1024;
+var MAX_MATH_IMAGE_BYTES = 5 * 1024 * 1024;
 var adminApp = getApps().length ? getApp() : initializeApp({ projectId: firebase_applet_config_default.projectId });
 var adminAuth = getAuth(adminApp);
 var app = express();
 app.set("trust proxy", true);
 app.use(express.json({ limit: "20mb" }));
+var allowedOrigins = (process.env.ALLOWED_ORIGINS || "").split(",").map((o) => o.trim().replace(/\/+$/, "")).filter(Boolean);
+if (allowedOrigins.length > 0) {
+  app.use("/api", (req, res, next) => {
+    const origin = (req.headers.origin || "").replace(/\/+$/, "");
+    if (origin && allowedOrigins.includes(origin)) {
+      res.setHeader("Access-Control-Allow-Origin", origin);
+      res.setHeader("Vary", "Origin");
+      res.setHeader("Access-Control-Allow-Methods", "GET,POST,OPTIONS");
+      res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
+    }
+    if (req.method === "OPTIONS") {
+      res.status(204).end();
+      return;
+    }
+    next();
+  });
+}
 var upload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: MAX_PDF_BYTES, files: 1 },
@@ -814,6 +1462,20 @@ var upload = multer({
     const isPdfExt = file.originalname.toLowerCase().endsWith(".pdf");
     if (!isPdfMime && !isPdfExt) {
       cb(new Error("Only PDF syllabus files (.pdf) are allowed."));
+      return;
+    }
+    cb(null, true);
+  }
+});
+var imageUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: MAX_MATH_IMAGE_BYTES, files: 1 },
+  fileFilter: (_req, file, cb) => {
+    const allowed = ["image/png", "image/jpeg", "image/webp"];
+    const ext = file.originalname.toLowerCase();
+    const validExt = ext.endsWith(".png") || ext.endsWith(".jpg") || ext.endsWith(".jpeg") || ext.endsWith(".webp");
+    if (!allowed.includes(file.mimetype) && !validExt) {
+      cb(new Error("Only PNG, JPEG, or WebP images are allowed for math recognition."));
       return;
     }
     cb(null, true);
@@ -863,11 +1525,28 @@ function validatePdfMagicBytes(buffer) {
   if (buffer.length < 5) return false;
   return buffer.subarray(0, 5).toString("ascii") === "%PDF-";
 }
+function detectImageMimeByMagicBytes(buffer) {
+  if (buffer.length < 12) return null;
+  if (buffer[0] === 137 && buffer[1] === 80 && buffer[2] === 78 && buffer[3] === 71 && buffer[4] === 13 && buffer[5] === 10 && buffer[6] === 26 && buffer[7] === 10) {
+    return "image/png";
+  }
+  if (buffer[0] === 255 && buffer[1] === 216 && buffer[2] === 255) {
+    return "image/jpeg";
+  }
+  if (buffer.subarray(0, 4).toString("ascii") === "RIFF" && buffer.subarray(8, 12).toString("ascii") === "WEBP") {
+    return "image/webp";
+  }
+  return null;
+}
 app.get("/api/health", async (req, res) => {
   const aiStatus = getAIProviderStatus();
   const includeProbe = req.query.probe === "1" || req.query.probe === "true";
   const liveProbe = includeProbe ? await probeLiveProviders().catch(() => void 0) : void 0;
   res.json({
+    success: true,
+    status: "online",
+    application: "ALL ONE",
+    message: "Backend is running.",
     ok: true,
     service: "ALL ONE Backend API",
     firebaseProjectId: firebase_applet_config_default.projectId,
@@ -1062,14 +1741,105 @@ app.post(
     }
   }
 );
+app.post(
+  "/api/math/solve",
+  requireAuthenticatedUser,
+  async (req, res) => {
+    try {
+      const body = req.body && typeof req.body === "object" ? req.body : {};
+      const question = String(body.question || "").trim();
+      if (!question || question.length > 2e3) {
+        res.status(400).json({ error: "Please enter a mathematics question between 1 and 2,000 characters." });
+        return;
+      }
+      const rawMode = String(body.mode || "student").trim().toLowerCase();
+      const mode = rawMode === "beginner" || rawMode === "expert" ? rawMode : "student";
+      const programmeName = body.programmeName ? String(body.programmeName).trim().slice(0, 120) : void 0;
+      const subjectName = body.subjectName ? String(body.subjectName).trim().slice(0, 180) : void 0;
+      const subjectCode = body.subjectCode ? String(body.subjectCode).trim().slice(0, 40) : void 0;
+      const unitTitle = body.unitTitle ? String(body.unitTitle).trim().slice(0, 200) : void 0;
+      const syllabusScope = body.syllabusScope ? String(body.syllabusScope).trim().slice(0, 1e3) : void 0;
+      const followUpContext = body.followUpContext ? String(body.followUpContext).trim().slice(0, 3e3) : void 0;
+      const solution = await runMathSolver({
+        question,
+        mode,
+        programmeName,
+        subjectName,
+        subjectCode,
+        unitTitle,
+        syllabusScope,
+        followUpContext
+      });
+      res.json({ solution });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "ALL ONE Mathematics AI could not solve this question.";
+      res.status(500).json({ error: message });
+    }
+  }
+);
+app.post(
+  "/api/math/extract-pdf",
+  requireAuthenticatedUser,
+  upload.single("pdf"),
+  async (req, res) => {
+    try {
+      const pdfBuffer = req.file?.buffer;
+      if (!pdfBuffer || pdfBuffer.length === 0) {
+        res.status(400).json({ error: "A valid PDF file is required." });
+        return;
+      }
+      if (pdfBuffer.length > MAX_MATH_PDF_BYTES) {
+        res.status(400).json({ error: "Math PDF file must be under 10 MB." });
+        return;
+      }
+      if (!validatePdfMagicBytes(pdfBuffer)) {
+        res.status(400).json({ error: "The uploaded file is not a valid PDF document (invalid header)." });
+        return;
+      }
+      const extracted = await extractMathQuestionsFromPdf(pdfBuffer);
+      res.json({ extracted });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "Could not extract math questions from this PDF.";
+      res.status(400).json({ error: message });
+    }
+  }
+);
+app.post(
+  "/api/math/recognize-image",
+  requireAuthenticatedUser,
+  imageUpload.single("image"),
+  async (req, res) => {
+    try {
+      const imgBuffer = req.file?.buffer;
+      if (!imgBuffer || imgBuffer.length === 0) {
+        res.status(400).json({ error: "A valid PNG, JPEG, or WebP image file is required." });
+        return;
+      }
+      if (imgBuffer.length > MAX_MATH_IMAGE_BYTES) {
+        res.status(400).json({ error: "Image file must be under 5 MB." });
+        return;
+      }
+      const detectedMime = detectImageMimeByMagicBytes(imgBuffer);
+      if (!detectedMime) {
+        res.status(400).json({ error: "Uploaded file header is not a supported PNG, JPEG, or WebP image." });
+        return;
+      }
+      const result = await recognizeMathFromImage(imgBuffer.toString("base64"), detectedMime);
+      res.json({ result });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "Image recognition failed.";
+      res.status(500).json({ error: message });
+    }
+  }
+);
 app.use((err, _req, res, next) => {
   if (err instanceof multer.MulterError) {
     res.status(400).json({
-      error: err.code === "LIMIT_FILE_SIZE" ? "PDF file must be under 15 MB." : err.message
+      error: err.code === "LIMIT_FILE_SIZE" ? "Uploaded file exceeds the allowed size limit." : err.message
     });
     return;
   }
-  if (err instanceof Error && err.message.includes("Only PDF")) {
+  if (err instanceof Error && (err.message.includes("Only PDF") || err.message.includes("Only PNG"))) {
     res.status(400).json({ error: err.message });
     return;
   }
@@ -1088,6 +1858,9 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
+    app.use("/api/*", (_req, res) => {
+      res.status(404).json({ error: "API endpoint not found." });
+    });
     const distDir = path.resolve(process.cwd(), "dist");
     if (fs.existsSync(distDir)) {
       app.use(express.static(distDir));

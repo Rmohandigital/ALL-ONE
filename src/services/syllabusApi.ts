@@ -5,20 +5,25 @@ import type {
   SyllabusExtractionResult,
   AIProviderId,
   QuestionDifficulty,
+  MathDifficultyMode,
+  MathSolutionPayload,
 } from '../types/academic';
 
 async function getAuthHeader(): Promise<Record<string, string>> {
   const user = auth.currentUser;
   if (!user) {
-    throw new Error('You must be signed in as the Owner to call the AI backend.');
+    throw new Error('You must be signed in to call the ALL ONE AI backend.');
   }
   const token = await user.getIdToken();
   return { Authorization: `Bearer ${token}` };
 }
 
+const API_BASE = (import.meta.env.VITE_API_BASE_URL || '').trim().replace(/\/+$/, '');
+const apiUrl = (route: string) => `${API_BASE}${route}`;
+
 export async function fetchAIProviderStatus(): Promise<AIProviderStatus> {
   try {
-    const res = await fetch('/api/health');
+    const res = await fetch(apiUrl('/api/health'));
     if (!res.ok) {
       throw new Error(`Status check returned HTTP ${res.status}`);
     }
@@ -28,9 +33,10 @@ export async function fetchAIProviderStatus(): Promise<AIProviderStatus> {
         gemini: false,
         groq: false,
         sambanova: false,
+        ollama: false,
         primaryProvider: 'none',
         backupProvider: 'none',
-        disabledProviders: ['gemini'],
+        disabledProviders: ['gemini', 'openai'],
         statusMessage: 'Unable to determine AI provider status.',
       }
     );
@@ -39,9 +45,10 @@ export async function fetchAIProviderStatus(): Promise<AIProviderStatus> {
       gemini: false,
       groq: false,
       sambanova: false,
+      ollama: false,
       primaryProvider: 'none',
       backupProvider: 'none',
-      disabledProviders: ['gemini'],
+      disabledProviders: ['gemini', 'openai'],
       statusMessage: err instanceof Error ? err.message : 'Backend API unreachable.',
     };
   }
@@ -66,7 +73,7 @@ export async function extractSyllabusWithAI(params: {
   formData.append('semester', String(params.semester));
   formData.append('academicYear', String(params.academicYear));
 
-  const res = await fetch('/api/syllabus/extract', {
+  const res = await fetch(apiUrl('/api/syllabus/extract'), {
     method: 'POST',
     headers,
     body: formData,
@@ -113,7 +120,7 @@ export async function generateUnitStudyContentWithAI(input: {
   topics: { title: string; content: string; subtopics?: string[] }[];
 }): Promise<GeneratedStudyMaterialResponse> {
   const authHeaders = await getAuthHeader();
-  const res = await fetch('/api/syllabus/generate-study-content', {
+  const res = await fetch(apiUrl('/api/syllabus/generate-study-content'), {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -185,7 +192,7 @@ export async function askAITopicAnswer(input: {
   }
 
   const authHeaders = await getAuthHeader();
-  const res = await fetch('/api/ai/topic-answer', {
+  const res = await fetch(apiUrl('/api/ai/topic-answer'), {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -229,7 +236,7 @@ export async function generateUnitGuideForStudent(input: {
   if (cached) return { ...cached, elapsedMs: 0 };
 
   const authHeaders = await getAuthHeader();
-  const res = await fetch('/api/ai/unit-guide', {
+  const res = await fetch(apiUrl('/api/ai/unit-guide'), {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -255,3 +262,95 @@ export async function generateUnitGuideForStudent(input: {
 
   return payload.generated;
 }
+
+export interface MathPdfExtractionResult {
+  pageCount: number;
+  rawTextPreview: string;
+  questions: string[];
+}
+
+export interface MathImageRecognitionResult {
+  supported: boolean;
+  recognizedQuestion: string;
+  unclearNote: string;
+  providerUsed: AIProviderId;
+}
+
+export async function solveMathProblemWithAI(input: {
+  question: string;
+  mode: MathDifficultyMode;
+  programmeName?: string;
+  subjectName?: string;
+  subjectCode?: string;
+  unitTitle?: string;
+  syllabusScope?: string;
+  followUpContext?: string;
+}): Promise<MathSolutionPayload> {
+  const authHeaders = await getAuthHeader();
+  const res = await fetch(apiUrl('/api/math/solve'), {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...authHeaders,
+    },
+    body: JSON.stringify(input),
+  });
+
+  const payload = (await res.json().catch(() => ({}))) as {
+    error?: string;
+    solution?: MathSolutionPayload;
+  };
+
+  if (!res.ok || !payload.solution) {
+    throw new Error(payload.error || `Mathematics AI failed (HTTP ${res.status}).`);
+  }
+
+  return payload.solution;
+}
+
+export async function extractMathPdfWithAI(file: File): Promise<MathPdfExtractionResult> {
+  const authHeaders = await getAuthHeader();
+  const formData = new FormData();
+  formData.append('pdf', file);
+
+  const res = await fetch(apiUrl('/api/math/extract-pdf'), {
+    method: 'POST',
+    headers: authHeaders,
+    body: formData,
+  });
+
+  const payload = (await res.json().catch(() => ({}))) as {
+    error?: string;
+    extracted?: MathPdfExtractionResult;
+  };
+
+  if (!res.ok || !payload.extracted) {
+    throw new Error(payload.error || `Could not read math PDF (HTTP ${res.status}).`);
+  }
+
+  return payload.extracted;
+}
+
+export async function recognizeMathImageWithAI(file: File): Promise<MathImageRecognitionResult> {
+  const authHeaders = await getAuthHeader();
+  const formData = new FormData();
+  formData.append('image', file);
+
+  const res = await fetch(apiUrl('/api/math/recognize-image'), {
+    method: 'POST',
+    headers: authHeaders,
+    body: formData,
+  });
+
+  const payload = (await res.json().catch(() => ({}))) as {
+    error?: string;
+    result?: MathImageRecognitionResult;
+  };
+
+  if (!res.ok || !payload.result) {
+    throw new Error(payload.error || `Image recognition failed (HTTP ${res.status}).`);
+  }
+
+  return payload.result;
+}
+

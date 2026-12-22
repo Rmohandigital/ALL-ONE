@@ -171,14 +171,23 @@ test('No configured providers reports clear missing-key error mentioning Gemini 
   );
 });
 
-test('getAIProviderStatus keeps Gemini completely disabled', () => {
-  const status = getAIProviderStatus();
-  assert.equal(status.gemini, false);
-  assert.ok(status.disabledProviders.includes('gemini'));
-  assert.notEqual(status.primaryProvider, 'gemini');
-  assert.notEqual(status.backupProvider, 'gemini');
-  assert.ok(status.models.groq.length > 0);
-  assert.ok(status.models.sambanova.length > 0);
+test('getAIProviderStatus keeps Gemini and OpenAI disabled and Ollama off by default', () => {
+  const prevOllama = process.env.ENABLE_OLLAMA;
+  try {
+    delete process.env.ENABLE_OLLAMA;
+    const status = getAIProviderStatus();
+    assert.equal(status.gemini, false);
+    assert.equal(status.ollama, false);
+    assert.ok(status.disabledProviders.includes('gemini'));
+    assert.ok(status.disabledProviders.includes('openai'));
+    assert.notEqual(status.primaryProvider, 'gemini');
+    assert.notEqual(status.backupProvider, 'gemini');
+    assert.ok(status.models.groq.length > 0);
+    assert.ok(status.models.sambanova.length > 0);
+  } finally {
+    if (prevOllama === undefined) delete process.env.ENABLE_OLLAMA;
+    else process.env.ENABLE_OLLAMA = prevOllama;
+  }
 });
 
 test('safeJsonParse strips markdown fences and rejects non-JSON text', () => {

@@ -14,10 +14,18 @@ import {
   runSyllabusExtraction,
   runTopicAnswerGeneration,
 } from './server/aiProviders.js';
+import {
+  extractMathQuestionsFromPdf,
+  recognizeMathFromImage,
+  runMathSolver,
+  type MathDifficultyMode,
+} from './server/mathSolverService.js';
 
 const PORT = Number(process.env.PORT) || 3000;
 const OWNER_EMAIL = 'rmohankiran74@gmail.com';
 const MAX_PDF_BYTES = 15 * 1024 * 1024; // 15 MB
+const MAX_MATH_PDF_BYTES = 10 * 1024 * 1024; // 10 MB
+const MAX_MATH_IMAGE_BYTES = 5 * 1024 * 1024; // 5 MB
 
 // Initialize firebase-admin strictly for stateless ID token verification (no IAM required)
 const adminApp = getApps().length
@@ -29,6 +37,29 @@ const app = express();
 app.set('trust proxy', true);
 app.use(express.json({ limit: '20mb' }));
 
+// Optional strict CORS allowlist for split frontend/backend free hosting (no wildcard *)
+const allowedOrigins = (process.env.ALLOWED_ORIGINS || '')
+  .split(',')
+  .map((o) => o.trim().replace(/\/+$/, ''))
+  .filter(Boolean);
+
+if (allowedOrigins.length > 0) {
+  app.use('/api', (req: Request, res: Response, next: NextFunction) => {
+    const origin = (req.headers.origin || '').replace(/\/+$/, '');
+    if (origin && allowedOrigins.includes(origin)) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+    }
+    if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
+    next();
+  });
+}
+
 // Memory storage with strict PDF size & MIME validation
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -38,6 +69,22 @@ const upload = multer({
     const isPdfExt = file.originalname.toLowerCase().endsWith('.pdf');
     if (!isPdfMime && !isPdfExt) {
       cb(new Error('Only PDF syllabus files (.pdf) are allowed.'));
+      return;
+    }
+    cb(null, true);
+  },
+});
+
+// Memory storage with strict image size & MIME validation for Math AI OCR
+const imageUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: MAX_MATH_IMAGE_BYTES, files: 1 },
+  fileFilter: (_req, file, cb) => {
+    const allowed = ['image/png', 'image/jpeg', 'image/webp'];
+    const ext = file.originalname.toLowerCase();
+    const validExt = ext.endsWith('.png') || ext.endsWith('.jpg') || ext.endsWith('.jpeg') || ext.endsWith('.webp');
+    if (!allowed.includes(file.mimetype) && !validExt) {
+      cb(new Error('Only PNG, JPEG, or WebP images are allowed for math recognition.'));
       return;
     }
     cb(null, true);
@@ -104,12 +151,45 @@ function validatePdfMagicBytes(buffer: Buffer): boolean {
   return buffer.subarray(0, 5).toString('ascii') === '%PDF-';
 }
 
+function detectImageMimeByMagicBytes(buffer: Buffer): 'image/png' | 'image/jpeg' | 'image/webp' | null {
+  if (buffer.length < 12) return null;
+  // PNG: 89 50 4E 47 0D 0A 1A 0A
+  if (
+    buffer[0] === 0x89 &&
+    buffer[1] === 0x50 &&
+    buffer[2] === 0x4e &&
+    buffer[3] === 0x47 &&
+    buffer[4] === 0x0d &&
+    buffer[5] === 0x0a &&
+    buffer[6] === 0x1a &&
+    buffer[7] === 0x0a
+  ) {
+    return 'image/png';
+  }
+  // JPEG: FF D8 FF
+  if (buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
+    return 'image/jpeg';
+  }
+  // WebP: RIFF....WEBP
+  if (
+    buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    buffer.subarray(8, 12).toString('ascii') === 'WEBP'
+  ) {
+    return 'image/webp';
+  }
+  return null;
+}
+
 // Health & AI Provider Status (never reveals secret values)
 app.get('/api/health', async (req: Request, res: Response) => {
   const aiStatus = getAIProviderStatus();
   const includeProbe = req.query.probe === '1' || req.query.probe === 'true';
   const liveProbe = includeProbe ? await probeLiveProviders().catch(() => undefined) : undefined;
   res.json({
+    success: true,
+    status: 'online',
+    application: 'ALL ONE',
+    message: 'Backend is running.',
     ok: true,
     service: 'ALL ONE Backend API',
     firebaseProjectId: firebaseConfig.projectId,
@@ -358,15 +438,120 @@ app.post(
   }
 );
 
+// Authenticated ALL ONE Mathematics AI Solver Route (7-step + deterministic mathjs verification)
+app.post(
+  '/api/math/solve',
+  requireAuthenticatedUser,
+  async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+      const question = String(body.question || '').trim();
+      if (!question || question.length > 2000) {
+        res.status(400).json({ error: 'Please enter a mathematics question between 1 and 2,000 characters.' });
+        return;
+      }
+
+      const rawMode = String(body.mode || 'student').trim().toLowerCase();
+      const mode: MathDifficultyMode =
+        rawMode === 'beginner' || rawMode === 'expert' ? rawMode : 'student';
+
+      const programmeName = body.programmeName ? String(body.programmeName).trim().slice(0, 120) : undefined;
+      const subjectName = body.subjectName ? String(body.subjectName).trim().slice(0, 180) : undefined;
+      const subjectCode = body.subjectCode ? String(body.subjectCode).trim().slice(0, 40) : undefined;
+      const unitTitle = body.unitTitle ? String(body.unitTitle).trim().slice(0, 200) : undefined;
+      const syllabusScope = body.syllabusScope ? String(body.syllabusScope).trim().slice(0, 1000) : undefined;
+      const followUpContext = body.followUpContext ? String(body.followUpContext).trim().slice(0, 3000) : undefined;
+
+      const solution = await runMathSolver({
+        question,
+        mode,
+        programmeName,
+        subjectName,
+        subjectCode,
+        unitTitle,
+        syllabusScope,
+        followUpContext,
+      });
+
+      res.json({ solution });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'ALL ONE Mathematics AI could not solve this question.';
+      res.status(500).json({ error: message });
+    }
+  }
+);
+
+// Authenticated PDF Math Question Extractor Route (100% free via unpdf, max 10 MB)
+app.post(
+  '/api/math/extract-pdf',
+  requireAuthenticatedUser,
+  upload.single('pdf'),
+  async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const pdfBuffer = req.file?.buffer;
+      if (!pdfBuffer || pdfBuffer.length === 0) {
+        res.status(400).json({ error: 'A valid PDF file is required.' });
+        return;
+      }
+      if (pdfBuffer.length > MAX_MATH_PDF_BYTES) {
+        res.status(400).json({ error: 'Math PDF file must be under 10 MB.' });
+        return;
+      }
+      if (!validatePdfMagicBytes(pdfBuffer)) {
+        res.status(400).json({ error: 'The uploaded file is not a valid PDF document (invalid header).' });
+        return;
+      }
+
+      const extracted = await extractMathQuestionsFromPdf(pdfBuffer);
+      res.json({ extracted });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Could not extract math questions from this PDF.';
+      res.status(400).json({ error: message });
+    }
+  }
+);
+
+// Authenticated Math Image Recognition Route (free Groq vision only if available; max 5 MB)
+app.post(
+  '/api/math/recognize-image',
+  requireAuthenticatedUser,
+  imageUpload.single('image'),
+  async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const imgBuffer = req.file?.buffer;
+      if (!imgBuffer || imgBuffer.length === 0) {
+        res.status(400).json({ error: 'A valid PNG, JPEG, or WebP image file is required.' });
+        return;
+      }
+      if (imgBuffer.length > MAX_MATH_IMAGE_BYTES) {
+        res.status(400).json({ error: 'Image file must be under 5 MB.' });
+        return;
+      }
+
+      const detectedMime = detectImageMimeByMagicBytes(imgBuffer);
+      if (!detectedMime) {
+        res.status(400).json({ error: 'Uploaded file header is not a supported PNG, JPEG, or WebP image.' });
+        return;
+      }
+
+      const result = await recognizeMathFromImage(imgBuffer.toString('base64'), detectedMime);
+      res.json({ result });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Image recognition failed.';
+      res.status(500).json({ error: message });
+    }
+  }
+);
+
 // Handle multer / JSON errors cleanly
 app.use((err: unknown, _req: Request, res: Response, next: NextFunction) => {
   if (err instanceof multer.MulterError) {
     res.status(400).json({
-      error: err.code === 'LIMIT_FILE_SIZE' ? 'PDF file must be under 15 MB.' : err.message,
+      error: err.code === 'LIMIT_FILE_SIZE' ? 'Uploaded file exceeds the allowed size limit.' : err.message,
     });
     return;
   }
-  if (err instanceof Error && err.message.includes('Only PDF')) {
+  if (err instanceof Error && (err.message.includes('Only PDF') || err.message.includes('Only PNG'))) {
     res.status(400).json({ error: err.message });
     return;
   }
@@ -386,6 +571,9 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
+    app.use('/api/*', (_req: Request, res: Response) => {
+      res.status(404).json({ error: 'API endpoint not found.' });
+    });
     const distDir = path.resolve(process.cwd(), 'dist');
     if (fs.existsSync(distDir)) {
       app.use(express.static(distDir));

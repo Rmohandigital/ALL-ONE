@@ -3,6 +3,7 @@ import {
   Bell,
   Bookmark,
   BookOpen,
+  Calculator,
   FileQuestion,
   LayoutDashboard,
   LogOut,
@@ -83,6 +84,7 @@ export function DashboardLayout({
   const navItems: { id: NavSection; label: string; icon: typeof LayoutDashboard }[] = [
     { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
     { id: 'subjects', label: 'My Subjects', icon: BookOpen },
+    { id: 'math-ai', label: 'Mathematics AI', icon: Calculator },
     { id: 'important-topics', label: 'Important Topics', icon: Star },
     { id: 'question-bank', label: 'Question Bank', icon: FileQuestion },
     { id: 'bookmarks', label: 'Bookmarks', icon: Bookmark },
